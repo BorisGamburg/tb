@@ -16,7 +16,8 @@ class PyrSchema(BaseModel):
     strategy: str
 
     # Наборы таймфреймов (с коэффициентом Боллинджера на каждой ступени):
-    # profit_tf - вход в EMPTY и Extension, recovery_tf - новый Base.
+    # profit_tf - Extension в Profit; recovery_tf - Base в EMPTY и новый Base
+    # в Recovery. Каждая лесенка сдвигается только от своих открытий.
     profit_tf: TimeframeSet
     recovery_tf: TimeframeSet
 
@@ -65,12 +66,6 @@ class PyrSchema(BaseModel):
                 f"> min_stack_pct={self.min_stack_pct}"
             )
         return self
-
-    def advance_tf(self) -> bool:
-        """После открытия уровня: обе лесенки на следующую ступень."""
-        profit = self.profit_tf.advance()
-        recovery = self.recovery_tf.advance()
-        return profit or recovery
 
     def reset_tf(self) -> bool:
         """После полного закрытия стека: обе лесенки на первую ступень."""

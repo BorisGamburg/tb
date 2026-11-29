@@ -56,6 +56,8 @@ class PyrEmptyMode:
 
         # Открыт Base -> переходим на следующий таймфрейм списка
         if result.executed:
-            advance_entry_tf(self.state_store, self.app_ctx)
+            advance_entry_tf(
+                self.state_store, self.app_ctx, self.ha_opener.tf_set
+            )
 
         return result

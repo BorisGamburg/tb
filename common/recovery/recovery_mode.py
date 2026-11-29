@@ -10,8 +10,9 @@
 решение, запускать ли его, принимает вызывающая стратегия.
 
 Требования к конфигу стратегии (state_store.data): symbol, side, stack,
-min_pnl, advance_tf(), reset_tf().
-Таймфрейм сигнала берётся из TimeframeSet, который передан в ha_opener.
+min_pnl, reset_tf().
+Таймфрейм сигнала берётся из TimeframeSet, который передан в ha_opener;
+после открытия Base сдвигается только эта лесенка.
 """
 from common.compensation.compensation_planner import CompensationPlanner
 from common.compensation.recovery_compensation import (

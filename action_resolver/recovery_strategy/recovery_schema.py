@@ -33,10 +33,6 @@ class RecoverySchema(BaseModel):
     # --- Stack / текущие уровни ---
     stack: StackData
 
-    def advance_tf(self) -> bool:
-        """После открытия уровня: лесенка на следующую ступень."""
-        return self.recovery_tf.advance()
-
     def reset_tf(self) -> bool:
         """После полного закрытия стека: лесенка на первую ступень."""
         return self.recovery_tf.reset()
