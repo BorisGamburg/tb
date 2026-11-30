@@ -21,10 +21,9 @@ class Hedge3Schema(BaseModel):
     profit_tolerance_pct: Pct
     loss_tolerance_pct: Pct
 
-    protect_ratio_factor: float = 1.0
-    # Смещение прямой защиты y = k*x + b (b), в долях основной позиции
-    protect_ratio_offset: float = 0.0
-    max_hedge_ratio: float = 0.5
+    # Лимит чистого убытка (основная + хедж) в % от депозита, например "10%".
+    # Требуемая защита = чистый убыток / лимит (0..100%).
+    protect_max_loss_pct: Pct
         
     # Start
     start_tf: AllowedTimeframes | None

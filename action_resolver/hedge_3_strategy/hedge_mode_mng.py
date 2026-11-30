@@ -66,9 +66,7 @@ class HedgeModeMng:
         self.profit_tolerance_ratio = state_store.data.profit_tolerance_pct / 100
         self.loss_tolerance_ratio = state_store.data.loss_tolerance_pct / 100
         self.hedge_qty_ratio = state_store.data.hedge_qty_pct / 100
-        self.protect_ratio_factor = state_store.data.protect_ratio_factor
-        self.protect_ratio_offset = state_store.data.protect_ratio_offset
-        self.max_hedge_ratio = state_store.data.max_hedge_ratio
+        self.protect_max_loss_ratio = state_store.data.protect_max_loss_pct / 100
         self.prev_work_price: float | None = None
 
         self.unwind_advisor = UnwindAdvisor(
@@ -78,9 +76,8 @@ class HedgeModeMng:
 
         self.protect_check = HedgeProtectCheck(
             hedge_side=self.hedge_side,
-            protect_ratio_factor=self.protect_ratio_factor,
-            max_hedge_ratio=self.max_hedge_ratio,
-            protect_ratio_offset=self.protect_ratio_offset,
+            max_loss_ratio=self.protect_max_loss_ratio,
+            get_balance=self.proxy_driver.get_balance,
         )
 
     def _load_context(self) -> HedgeContext:
@@ -147,10 +144,12 @@ class HedgeModeMng:
         hedge_qty = ctx.hedge_position.qty
 
         cur_ratio, req_ratio = self.protect_check.get_ratios(
-            unrealised_pnl=ctx.main_unrealised_pnl,
             main_qty=main_qty,
+            main_entry=ctx.main_position.entry_price,
             hedge_qty=hedge_qty,
-            entry_price=ctx.main_position.entry_price,
+            hedge_entry=ctx.hedge_position.entry_price,
+            bid=ctx.bid,
+            ask=ctx.ask,
         )
 
         # Шаг регулятора: один хедж-уровень (hedge_qty_pct от основной)
