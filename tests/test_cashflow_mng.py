@@ -4,12 +4,18 @@
     python -m pytest tests/test_cashflow_mng.py -v
 """
 import logging
+import sys
+import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
-from proxy_server.cashflow_mng import CashflowMng
+ROOT = Path(__file__).resolve().parents[1]      # prog
+sys.path.insert(0, str(ROOT.parent))            # V22: импорты вида prog.xxx
+
+from prog.proxy_server.cashflow_mng import CashflowMng     # noqa: E402
 
 SINCE = "2026-10-01"
 T0 = int(datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp() * 1000)
@@ -38,9 +44,11 @@ class FakeHttp:
     def __init__(self, records):
         self.records = records
         self.calls = 0
+        self.delay = 0.0
 
     def get_executions(self, category, symbol, startTime, endTime, limit, cursor=None):
         self.calls += 1
+        time.sleep(self.delay)
         lst = [r for r in self.records
                if r["symbol"] == symbol and startTime <= int(r["execTime"]) <= endTime]
         return {"retCode": 0, "result": {"list": lst, "nextPageCursor": None}}
@@ -81,6 +89,21 @@ class FakeRecorder:
         self.enqueued += recs
 
 
+class FakeDb:
+    """Имитация базы: ключ (exec_id, side), может «упасть»."""
+
+    def __init__(self):
+        self.keys = set()
+        self.fail = False
+
+    def insert(self, rows):
+        if self.fail:
+            raise RuntimeError("база недоступна")
+        new = [r for r in rows if (r[0], r[4]) not in self.keys]
+        self.keys.update((r[0], r[4]) for r in new)
+        return [r[0] for r in new]
+
+
 class FakePositions:
     def __init__(self, size):
         self.size = size
@@ -93,17 +116,15 @@ def make(records=HISTORY, exchange_qty=100):
     proxy = FakeProxy(records)
     rec = FakeRecorder()
     pos = FakePositions(exchange_qty)
-    mng = CashflowMng(proxy, rec, pos, start_thread=False)
+    db = FakeDb()
+    mng = CashflowMng(proxy, rec, pos, start_thread=False, writer=db)
+    mng.db = db
     return mng, rec, pos, proxy
 
 
 def get_ready(mng, side="Sell"):
-    for _ in range(200):
-        r = mng.get("ARIAUSDT", side, SINCE)
-        if r["status"] != "loading":
-            return r
-        time.sleep(0.01)
-    raise AssertionError("не дождались загрузки")
+    """Первый запрос сразу возвращает готовый ответ (загрузка синхронная)."""
+    return mng.get("ARIAUSDT", side, SINCE)
 
 
 def test_short_example_from_discussion():
@@ -118,7 +139,8 @@ def test_short_example_from_discussion():
     assert r["qty_diff"] == 0.0
     # результат шорта при ask = 0.35: 29.4 - 100 * 0.35 = -5.6
     assert r["cash"] - r["qty"] * 0.35 == pytest.approx(-5.6)
-    assert len(rec.enqueued) == 6          # в базу ушло всё, что после даты
+    assert len(mng.db.keys) == 6           # в базу сразу записано всё, что после даты
+    assert rec.enqueued == []              # не через очередь
 
 
 def test_long_side_separate():
@@ -208,3 +230,37 @@ def test_funding_long_and_short_same_exec_id():
     mng, _, _, _ = make(HISTORY + [f_long, f_short])
     r = get_ready(mng)
     assert r["funding"] == pytest.approx(-0.5 - 0.4)
+
+
+def test_concurrent_requests_single_load():
+    """Два одновременных первых запроса: загрузка одна, оба получают суммы."""
+    mng, _, _, proxy = make()
+    http = proxy.exchange_driver.http_client
+    http.delay = 0.05
+    results = []
+
+    def worker():
+        results.append(mng.get("ARIAUSDT", "Sell", SINCE))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    calls_two = http.calls
+
+    mng2, _, _, proxy2 = make()
+    mng2.get("ARIAUSDT", "Sell", SINCE)
+    calls_one = proxy2.exchange_driver.http_client.calls
+
+    assert [r["status"] for r in results] == ["ok", "ok"]
+    assert results[0]["cash"] == results[1]["cash"]
+    assert calls_two == calls_one           # вторая загрузка не запускалась
+
+
+def test_db_error_gives_error():
+    mng, _, _, _ = make()
+    mng.db.fail = True
+    r = mng.get("ARIAUSDT", "Sell", SINCE)
+    assert r["status"] == "error"
+    assert "запись в базу" in r["message"]

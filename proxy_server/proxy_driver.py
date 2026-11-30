@@ -18,7 +18,7 @@ class ZmqTransport:
             socket = self.context.socket(zmq.REQ)
             socket.connect(self.pipe_path)
             # Настройки таймаутов
-            socket.setsockopt(zmq.RCVTIMEO, 30000) # 30 сек на ответ
+            socket.setsockopt(zmq.RCVTIMEO, self.DEFAULT_RCVTIMEO) # 30 сек на ответ
             socket.setsockopt(zmq.SNDTIMEO, 10000) # 10 сек на отправку
             socket.setsockopt(zmq.LINGER, 0)       # Закрывать мгновенно
             self._thread_local.socket = socket
@@ -33,11 +33,26 @@ class ZmqTransport:
                 pass
             del self._thread_local.socket
 
-    def request(self, payload: dict):
-        """Чистый цикл: отправить-получить."""
+    DEFAULT_RCVTIMEO = 30000   # мс на ответ
+
+    def request(self, payload: dict, timeout_ms: int | None = None):
+        """Чистый цикл: отправить-получить.
+
+        timeout_ms - свой тайм-аут ответа для этого запроса
+        (по умолчанию DEFAULT_RCVTIMEO).
+        """
         socket = self._get_socket()
-        socket.send_json(payload)
-        return socket.recv_json()
+        if timeout_ms is None:
+            socket.send_json(payload)
+            return socket.recv_json()
+        socket.setsockopt(zmq.RCVTIMEO, int(timeout_ms))
+        try:
+            socket.send_json(payload)
+            return socket.recv_json()
+        finally:
+            # Сокет мог быть закрыт при тайм-ауте (disconnect) - тогда не трогаем
+            if not socket.closed:
+                socket.setsockopt(zmq.RCVTIMEO, self.DEFAULT_RCVTIMEO)
 
 
 # --- СЛОЙ 2: RUNNER (Логика повторов и отказоустойчивости) ---
@@ -47,12 +62,16 @@ class RetryRunner:
         self.transport = ZmqTransport(logger, pipe_path)
         self.max_attempts = max_attempts
 
-    def call(self, cmd: str, data: dict = None):
+    def call(self, cmd: str, data: dict = None,
+             timeout_ms: int | None = None, attempts: int | None = None):
+        """timeout_ms и attempts - свои для этого вызова; по умолчанию
+        30 с и max_attempts попыток."""
         payload = {"cmd": cmd, "data": data or {}}
-        
-        for attempt in range(1, self.max_attempts + 1):
+        max_attempts = attempts or self.max_attempts
+
+        for attempt in range(1, max_attempts + 1):
             try:
-                result = self.transport.request(payload)
+                result = self.transport.request(payload, timeout_ms=timeout_ms)
                 if isinstance(result, dict) and "error" in result:
                     msg = result["error"]
                     raise RuntimeError(f"ProxyDriver: {msg}")
@@ -60,15 +79,15 @@ class RetryRunner:
                 return result
             
             except zmq.Again:
-                self.logger.warning(f"⏳ [RETRY {attempt}/{self.max_attempts}] Таймаут '{cmd}'. Переподключение...")
+                self.logger.warning(f"⏳ [RETRY {attempt}/{max_attempts}] Таймаут '{cmd}'. Переподключение...")
                 self.transport.disconnect()
-                if attempt < self.max_attempts:
+                if attempt < max_attempts:
                     time.sleep(1) # Пауза, чтобы сервер успел подняться
             
             except Exception as e:
                 self.logger.error(f"💥 [SYSTEM_ERROR] Попытка {attempt} ({cmd}): {e}")
                 self.transport.disconnect()
-                if attempt == self.max_attempts:
+                if attempt == max_attempts:
                     raise
         
         return {"error": "timeout", "status": "failed"}
@@ -76,14 +95,16 @@ class RetryRunner:
 
 # --- СЛОЙ 3: PROXY DRIVER (Бизнес-интерфейс для бота) ---
 class ProxyDriver:
+    CASHFLOW_TIMEOUT_MS = 10 * 60 * 1000   # get_side_cashflow: 10 минут
+
     def __init__(self, logger, pipe_path="ipc:///tmp/bybit_data.pipe.v22"):
         self.logger = logger
         # Драйвер создает внутри себя всю цепочку управления
         self.runner = RetryRunner(logger, pipe_path)
 
-    def _execute(self, cmd, data=None):
+    def _execute(self, cmd, data=None, timeout_ms=None, attempts=None):
         """Внутренний хелпер для запуска команд через раннер."""
-        return self.runner.call(cmd, data)
+        return self.runner.call(cmd, data, timeout_ms=timeout_ms, attempts=attempts)
 
     # --- Публичные методы (API) ---
 
@@ -110,14 +131,25 @@ class ProxyDriver:
         """Денежный поток позиции по исполнениям с даты since ("YYYY-MM-DD", UTC).
 
         side: "Sell" (шорт) или "Buy" (лонг).
-        Возвращает dict: status ("ok" | "loading" | "mismatch" | "error"),
+        Возвращает dict: status ("ok" | "mismatch" | "error"),
         message, cash, trades_cash, fees, funding, qty, exchange_qty,
         qty_diff, updated_at. Результат позиции:
             шорт: cash - qty * ask        лонг: cash + qty * bid
-        Пока status == "loading", запрос нужно повторять.
+        При первом запросе proxy загружает историю прямо в этом запросе,
+        поэтому тайм-аут 10 минут и одна попытка: если ответа нет -
+        TimeoutError, разбираться, что случилось.
         """
-        return self._execute("get_side_cashflow", {
-            "symbol": symbol.upper(), "side": side, "since": since})
+        result = self._execute(
+            "get_side_cashflow",
+            {"symbol": symbol.upper(), "side": side, "since": since},
+            timeout_ms=self.CASHFLOW_TIMEOUT_MS,
+            attempts=1,
+        )
+        if isinstance(result, dict) and result.get("status") == "failed":
+            raise TimeoutError(
+                f"proxy не ответил на get_side_cashflow({symbol}, {side}, {since}) "
+                f"за {self.CASHFLOW_TIMEOUT_MS // 1000} с")
+        return result
 
     def get_active_orders(self, symbol: str) -> list:
         """Получение списка активных ордеров из памяти прокси."""

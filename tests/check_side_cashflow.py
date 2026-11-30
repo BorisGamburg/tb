@@ -23,22 +23,15 @@ def main():
     p.add_argument("symbol")
     p.add_argument("side", choices=("Sell", "Buy"))
     p.add_argument("since", help="дата начала счёта YYYY-MM-DD (UTC)")
-    p.add_argument("--wait", type=float, default=300, help="сколько ждать загрузку, сек")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.WARNING)
     proxy = ProxyDriver(logger=logging.getLogger("check_side_cashflow"))
 
+    print("Запрос к proxy (при первом запросе proxy загружает историю)...", flush=True)
     start = time.time()
-    while True:
-        r = proxy.get_side_cashflow(args.symbol, args.side, args.since)
-        if r["status"] != "loading":
-            break
-        if time.time() - start > args.wait:
-            sys.exit(f"Не дождались загрузки за {args.wait:g} с")
-        print(f"loading... {time.time() - start:.0f} с", end="\r")
-        time.sleep(2)
-    print(f"Ответ пришёл через {time.time() - start:.1f} с" + " " * 10)
+    r = proxy.get_side_cashflow(args.symbol, args.side, args.since)
+    print(f"Ответ пришёл через {time.time() - start:.1f} с")
 
     print(f"\n{args.symbol} {args.side} с {args.since}")
     print(f"  status:        {r['status']}  {r.get('message', '')}")

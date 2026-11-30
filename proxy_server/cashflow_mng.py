@@ -6,7 +6,7 @@
   since - дата начала счёта "YYYY-MM-DD", начало дня по UTC.
 
 Ответ (числа - float):
-  status        "ok" | "loading" | "mismatch" | "error"
+  status        "ok" | "mismatch" | "error"
   message       текст при "error" / "mismatch"
   cash          = trades_cash + fees + funding
   trades_cash   продажи +, покупки -  (цена * объём)
@@ -21,9 +21,12 @@
   шорт: cash - qty * ask        лонг: cash + qty * bid
 
 Как работает:
-  * при первом запросе по (символ, сторона, дата) - статус "loading",
-    в фоне загружается вся история символа с даты через REST
-    (и пишется в базу через ExecutionRecorder);
+  * при первом запросе по (символ, сторона, дата) proxy прямо в этом
+    запросе загружает всю историю символа с даты через REST, сразу пишет
+    её в базу (своим соединением, не через очередь) и только потом
+    отвечает; одновременный второй запрос ждёт окончания этой загрузки
+    (блокировка), повторной загрузки нет. Бот вызывает это с тайм-аутом
+    10 минут и одной попыткой (см. ProxyDriver.get_side_cashflow);
   * новые исполнения из WebSocket прибавляются к суммам сразу;
   * учёт по паре execId + side: одно исполнение из REST, WebSocket и
     сверки считается ровно один раз, а обе стороны самосделки и funding
@@ -47,6 +50,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+
+from prog.proxy_server.execution_recorder import (
+    SIDE_IDX,
+    PgExecutionWriter,
+    linear_records,
+    row_from_execution,
+)
 
 TRADE_TYPES = ("Trade", "AdlTrade", "BustTrade")
 
@@ -134,7 +144,7 @@ class SideState:
     since: str
     since_ms: int
 
-    status: str = "loading"
+    status: str = "new"           # new -> ok | error; ok <-> mismatch
     message: str = ""
     trades_cash: Decimal = Decimal(0)
     fees: Decimal = Decimal(0)
@@ -149,6 +159,10 @@ class SideState:
     mismatch_since: float | None = None
     mismatch_alerted: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Загрузка истории: держится всё время загрузки, чтобы одновременный
+    # запрос подождал её окончания, а не начал вторую. Отдельно от lock,
+    # чтобы исполнения из WebSocket не ждали загрузку.
+    load_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, records) -> int:
         """Учесть исполнения (повторы по exec_id пропускаются). Вызывать под lock."""
@@ -197,12 +211,20 @@ class CashflowMng:
     ERROR_RETRY_AFTER = 60.0         # сек: после ошибки загрузки следующий запрос пробует снова
     LOOP_INTERVAL = 1.0
 
-    def __init__(self, shared_proxy, recorder, position_service, start_thread=True):
+    def __init__(self, shared_proxy, recorder, position_service,
+                 start_thread=True, writer=None):
         self.shared_proxy = shared_proxy
         self.logger = shared_proxy.logger
         self.driver = shared_proxy.exchange_driver
         self.recorder = recorder
         self.positions = position_service
+
+        # Своё соединение с базой для синхронной записи истории: соединение
+        # потока записи из WebSocket из другого потока использовать нельзя.
+        if writer is None and recorder.enabled:
+            writer = PgExecutionWriter(recorder.writer.dsn, recorder.writer.table)
+        self.writer = writer
+        self._db_lock = threading.Lock()   # одно соединение - одна запись за раз
 
         self._states: dict[tuple, SideState] = {}
         self._states_lock = threading.Lock()
@@ -247,16 +269,17 @@ class CashflowMng:
                 state = SideState(symbol=symbol, side=side, since=since,
                                   since_ms=int(since_dt.timestamp() * 1000))
                 self._states[key] = state
-                threading.Thread(
-                    target=self._initial_load, args=(state,),
-                    name=f"CashflowLoad-{symbol}-{side}", daemon=True).start()
-                self.logger.info(
-                    f"📒 Cashflow: новый запрос {symbol} {side} с {since}, загружаю историю")
+
+        # Синхронная загрузка истории прямо в этом запросе. Второй запрос
+        # по тому же ключу ждёт здесь окончания первой загрузки.
+        with state.load_lock:
+            if state.status == "new":
+                self._initial_load(state)
 
         with state.lock:
             state.last_access = time.time()
-            if state.status in ("loading", "error"):
-                return {"status": state.status, "message": state.message}
+            if state.status == "error":
+                return {"status": "error", "message": state.message}
             return self._check_and_answer(state)
 
     def _check_and_answer(self, state: SideState) -> dict:
@@ -340,11 +363,29 @@ class CashflowMng:
             window_start = window_end + 1
         return result
 
+    def _write_db(self, records) -> int:
+        """Синхронная запись исполнений в базу. Ошибка - исключение."""
+        rows = [row_from_execution(rec) for rec in linear_records(records)]
+        # одно исполнение может прийти дважды - ключ (exec_id, side)
+        rows = list({(r[0], r[SIDE_IDX]): r for r in rows}.values())
+        with self._db_lock:
+            return len(self.writer.insert(rows))
+
     def _initial_load(self, state: SideState):
+        """Загрузка истории с даты. Вызывать под state.load_lock."""
+        start = time.time()
+        self.logger.info(
+            f"📒 Cashflow: {state.symbol} {state.side} с {state.since} - загружаю историю")
         try:
             now_ms = int(time.time() * 1000)
-            records = self._fetch_rest(state.symbol, state.since_ms, now_ms)
-            self.recorder.enqueue_records(records)
+            try:
+                records = self._fetch_rest(state.symbol, state.since_ms, now_ms)
+            except Exception as e:
+                raise RuntimeError(f"Bybit REST: {e}")
+            try:
+                inserted = self._write_db(records)
+            except Exception as e:
+                raise RuntimeError(f"запись в базу: {e}")
             with state.lock:
                 state.add(records)
                 if state.qty < 0:
@@ -358,7 +399,8 @@ class CashflowMng:
                 self._next_reconcile.setdefault(state.symbol, self._next_time())
             self.logger.info(
                 f"✅ Cashflow {state.symbol} {state.side} с {state.since}: "
-                f"загружено {len(records)} исполнений, объём {state.qty}")
+                f"загружено {len(records)} исполнений (новых в базе {inserted}), "
+                f"объём {state.qty}, {time.time() - start:.1f} с")
         except Exception as e:
             with state.lock:
                 state.status = "error"
@@ -387,7 +429,7 @@ class CashflowMng:
             states = [s for s in self._states.values() if s.symbol == symbol]
         for state in states:
             with state.lock:
-                if state.status != "loading":
+                if state.status in ("ok", "mismatch"):
                     added += state.add(records)
         with self._sched_lock:
             self._reconciled_until[symbol] = now_ms
