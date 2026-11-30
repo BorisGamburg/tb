@@ -33,6 +33,7 @@ class HedgeProtectCheck:
         hedge_entry: float,
         bid: float,
         ask: float,
+        hedge_fee: float = 0.0,
     ) -> tuple[float, float]:
         """(текущая, требуемая) защита; main_qty > 0."""
         curr_ratio = hedge_qty / main_qty
@@ -47,6 +48,7 @@ class HedgeProtectCheck:
             ask=ask,
             balance=self.get_balance(),
             max_loss_ratio=self.max_loss_ratio,
+            hedge_fee=hedge_fee,
         )
 
         return curr_ratio, required_ratio

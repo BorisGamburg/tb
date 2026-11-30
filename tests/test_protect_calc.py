@@ -112,3 +112,11 @@ def test_spread_sides():
 def test_invalid_input(balance, limit):
     with pytest.raises(ValueError):
         calc_ratio("Sell", 1.0, 100.0, 0.0, 0.0, 110.0, 110.0, balance, limit)
+
+
+def test_hedge_fee_increases_loss():
+    """Комиссии открытия хеджа увеличивают чистый убыток.
+    Шорт: убыток основной 60, прибыль хеджа 3, комиссии хеджа 2 -> 59%."""
+    ratio = calc_ratio("Sell", 1.0, 100.0, 0.3, 150.0, 160.0, 160.0,
+                       BALANCE, 0.10, hedge_fee=2.0)
+    assert ratio == pytest.approx(0.59)

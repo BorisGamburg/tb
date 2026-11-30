@@ -6,6 +6,7 @@ def calc_net_loss(
     hedge_entry: float,
     bid: float,
     ask: float,
+    hedge_fee: float = 0.0,
 ) -> float:
     """
     Чистый (нереализованный) убыток: основная позиция + хедж.
@@ -17,6 +18,9 @@ def calc_net_loss(
     Лонг закрывается по bid, шорт по ask:
         основная Buy  -> P_main = bid, хедж (Sell) -> P_hedge = ask
         основная Sell -> P_main = ask, хедж (Buy)  -> P_hedge = bid
+
+    hedge_fee — комиссии открытия текущих уровней хеджа (>= 0),
+    увеличивают убыток.
     """
     if main_side == "Buy":
         s, p_main, p_hedge = 1.0, bid, ask
@@ -27,7 +31,7 @@ def calc_net_loss(
 
     main_loss = main_qty * (main_entry - p_main)
     hedge_profit = hedge_qty * (hedge_entry - p_hedge)
-    return s * (main_loss - hedge_profit)
+    return s * (main_loss - hedge_profit) + hedge_fee
 
 
 def calc_required_protect_ratio_by_limit(
@@ -40,6 +44,7 @@ def calc_required_protect_ratio_by_limit(
     ask: float,
     balance: float,
     max_loss_ratio: float,
+    hedge_fee: float = 0.0,
 ) -> float:
     """
     Требуемая доля защиты (0..1):
@@ -64,6 +69,7 @@ def calc_required_protect_ratio_by_limit(
         hedge_entry=hedge_entry,
         bid=bid,
         ask=ask,
+        hedge_fee=hedge_fee,
     )
     loss_limit = max_loss_ratio * balance
 

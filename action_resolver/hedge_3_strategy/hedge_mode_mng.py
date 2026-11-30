@@ -150,6 +150,7 @@ class HedgeModeMng:
             hedge_entry=ctx.hedge_position.entry_price,
             bid=ctx.bid,
             ask=ctx.ask,
+            hedge_fee=ctx.hedge_position.fee,
         )
 
         # Шаг регулятора: один хедж-уровень (hedge_qty_pct от основной)
@@ -269,11 +270,6 @@ class HedgeModeMng:
             self.main_side,
         )
 
-        hedge_pos = self.proxy_driver.get_position(
-            self.symbol,
-            self.hedge_side,
-        )
-
         main_qty = float(main_pos["size"])
 
         if main_qty < 0:
@@ -281,11 +277,10 @@ class HedgeModeMng:
                 f"Invalid main position qty: {main_qty}"
             )
 
-        hedge_position = PositionInfo(
-            side=self.hedge_side,
-            qty=float(hedge_pos["size"]),
-            entry_price=float(hedge_pos["entry_price"]),
-        )
+        # Хедж берём из собственного стека, а не с биржи: в режиме двух
+        # позиций Buy/Sell-позиция на бирже общая с другими ботами
+        # (Pyramid 2, Recovery). Хедж-стратегия отвечает только за своё.
+        hedge_position = self._get_hedge_position_from_stack()
 
         main_position = PositionInfo(
             side=self.main_side,
@@ -294,6 +289,32 @@ class HedgeModeMng:
         )
 
         return hedge_position, main_position
+
+    def _get_hedge_position_from_stack(self) -> PositionInfo:
+        """Хедж по собственному стеку:
+          qty         - сумма qty уровней;
+          entry_price - средневзвешенная цена уровней;
+          fee         - комиссии открытия оставшихся объёмов уровней
+                        (fee записан на initial_qty, при initial_qty = 0
+                        - на qty, как в StackMng).
+        """
+        entries = self.state_store.stack_mng.data.entries
+        qty = sum(e.qty for e in entries)
+        entry_price = (
+            sum(e.qty * e.price for e in entries) / qty
+            if qty > 0 else 0.0
+        )
+        fee = sum(
+            e.fee * e.qty / (e.initial_qty if e.initial_qty > 0 else e.qty)
+            for e in entries
+            if e.qty > 0
+        )
+        return PositionInfo(
+            side=self.hedge_side,
+            qty=qty,
+            entry_price=entry_price,
+            fee=fee,
+        )
 
     def _calc_main_unrealised_pnl(
         self,
