@@ -19,10 +19,10 @@ from action_resolver.hedge_3_strategy.protect_calc import (
 # Строка 3 из таблицы: основная шорт, уже стоят 2 хеджа (110 и 121.11),
 # цена дошла до 133.61 — сейчас должен ставиться 3-й хедж (защита 30%).
 main_side = "Sell"      # сторона основной позиции: "Buy" или "Sell"
-main_qty = 1.0          # Qm — объём основной позиции, монет
-main_entry = 100.0      # Em — средняя цена входа основной
-hedge_qty = 0.2         # Qh — объём хеджа, монет
-hedge_entry = 115.5556  # Eh — средняя цена входа хеджа
+main_qty = 1.0          # объём основной позиции, монет
+main_entry = 100.0      # средняя цена входа основной позиции
+hedge_qty = 0.2         # объём хеджа, монет
+hedge_entry = 115.5556  # средняя цена входа хеджа
 bid = 133.61
 ask = 133.61
 balance = 1000.0        # депозит
@@ -55,10 +55,10 @@ loss_limit = max_loss_ratio * balance
 current_ratio = hedge_qty / main_qty
 
 print("ВХОД")
-print(f"  основная:  {main_side}  Qm={main_qty}  Em={main_entry}")
-print(f"  хедж:      Qh={hedge_qty}  Eh={hedge_entry}")
-print(f"  цена:      bid={bid}  ask={ask}")
-print(f"  депозит:   {balance}   лимит {max_loss_ratio:.0%} = {loss_limit}")
+print(f"  основная позиция:  сторона {main_side}, объём {main_qty}, цена входа {main_entry}")
+print(f"  хедж:              объём {hedge_qty}, средняя цена входа {hedge_entry}")
+print(f"  текущая цена:      bid {bid}, ask {ask}")
+print(f"  депозит:           {balance}, лимит {max_loss_ratio:.0%} = {loss_limit}")
 print()
 print("ВЫХОД")
 print(f"  чистый убыток:      {net_loss:.2f}  ({net_loss / loss_limit:.1%} лимита)")
