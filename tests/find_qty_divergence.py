@@ -126,6 +126,7 @@ def main():
     last_size = {"Long": None, "Short": None}      # size из журнала после последней сделки
     last_time = {"Long": None, "Short": None}
     shown = 0
+    first_bad = {}                                 # позиция -> время первого расхождения
     print("\nМоменты, где наш объём не совпадает с size из журнала:")
 
     groups = {}
@@ -153,6 +154,7 @@ def main():
             last_size[pos] = sizes
             last_time[pos] = t
             if q[pos] not in sizes:
+                first_bad.setdefault(pos, t)
                 if shown < args.show:
                     print(f"  {ts(t)}  {pos}: наш {q[pos]}, журнал {sorted(set(sizes))}")
                 shown += 1
@@ -160,6 +162,19 @@ def main():
         print("  нет")
     elif shown > args.show:
         print(f"  ... всего моментов с расхождением: {shown}")
+
+    # Исполнения за 2 минуты до первого расхождения по каждой позиции
+    for pos, t_bad in first_bad.items():
+        print(f"\nИсполнения за 2 минуты до первого расхождения {pos} ({ts(t_bad)}):")
+        print("  время                type      side qty  closedSize | журнал: side qty size")
+        for t in sorted(groups):
+            if t_bad - 120_000 <= t <= t_bad:
+                for e in groups[t]:
+                    r = log_by_trade.get(e["execId"], {})
+                    print(f"  {ts(t)}  {e.get('execType'):<9} {e.get('side'):<4} "
+                          f"{e.get('execQty'):<4} {e.get('closedSize'):<10} | "
+                          f"{r.get('side')} {r.get('qty')} {r.get('size')}  "
+                          f"order={e.get('orderId', '')[:8]} link={e.get('orderLinkId') or '-'}")
 
     print(f"\nИтог по исполнениям:  лонг {q['Long']}, шорт {q['Short']}")
     for pos in ("Long", "Short"):
