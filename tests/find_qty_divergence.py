@@ -51,11 +51,14 @@ def fetch_windows(fn, start_ms, end_ms, **params):
             if resp["retCode"] != 0:
                 sys.exit(f"Ошибка Bybit API: {resp['retMsg']}")
             out += resp["result"]["list"]
+            print(f"  {ts(ws)[:10]} .. {ts(we)[:10]}: получено {len(out)}",
+                  end="\r", flush=True)
             cursor = resp["result"].get("nextPageCursor")
             if not cursor:
                 break
             time.sleep(0.12)
         ws = we + 1
+    print()
     return out
 
 
@@ -76,10 +79,10 @@ def main():
     acc = load_account(args.account)
     s = HTTP(testnet=acc.demo, api_key=acc.api_key, api_secret=acc.api_secret)
 
-    print("Загружаю историю исполнений...")
+    print("Загружаю историю исполнений...", flush=True)
     execs = fetch_windows(s.get_executions, start_ms, end_ms,
                           category="linear", symbol=symbol, limit=100)
-    print("Загружаю журнал операций...")
+    print("Загружаю журнал операций...", flush=True)
     log = fetch_windows(s.get_transaction_log, start_ms, end_ms,
                         accountType="UNIFIED", category="linear",
                         baseCoin=base, limit=50)
