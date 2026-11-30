@@ -1,7 +1,7 @@
 """Тест расчёта защиты по лимиту чистого убытка.
 
 Запуск из корня проекта:
-    python -m pytest action_resolver/hedge_3_strategy/test_protect_calc.py -v
+    python -m pytest tests/test_protect_calc.py -v
 """
 import pytest
 
