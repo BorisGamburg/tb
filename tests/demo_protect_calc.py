@@ -23,8 +23,8 @@ main_qty = 1.0          # объём основной позиции, монет
 main_entry = 100.0      # средняя цена входа основной позиции
 hedge_qty = 0.2         # объём хеджа, монет
 hedge_entry = 115.5556  # средняя цена входа хеджа
-bid = 133.61
-ask = 133.61
+bid = 130
+ask = 130
 balance = 1000.0        # депозит
 max_loss_ratio = 0.10   # protect_max_loss_pct = 10%
 # ---------------------------------------------------------------------------
@@ -55,7 +55,7 @@ loss_limit = max_loss_ratio * balance
 current_ratio = hedge_qty / main_qty
 
 print("INPUT")
-print(f"  main:     side={main_side}  qty={main_qty} coin  entry={main_entry}")
+print(f"  main_pos: side={main_side}  qty={main_qty} coin  entry={main_entry}")
 print(f"  hedge:    qty={hedge_qty} coin  entry={hedge_entry}")
 print(f"  price:    bid={bid}  ask={ask}")
 print(f"  deposit:  {balance}  limit {max_loss_ratio:.0%} = {loss_limit}")
