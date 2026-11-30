@@ -118,6 +118,23 @@ def main():
         print(f"  {ts(e['execTime'])}  {e.get('execType')} side={e.get('side')} "
               f"qty={e.get('execQty')} closed={e.get('closedSize')} id={e['execId']}")
 
+    # 2б. Записи журнала с одинаковым tradeId (одна сделка - несколько записей)
+    by_id = {}
+    for r in log_trades:
+        by_id.setdefault(r.get("tradeId"), []).append(r)
+    dups = {k: v for k, v in by_id.items() if len(v) > 1}
+    print(f"\nСделки, у которых в журнале несколько записей: {len(dups)}")
+    for trade_id, recs in dups.items():
+        e = trades.get(trade_id, {})
+        print(f"  tradeId={trade_id}")
+        print(f"    исполнение: {ts(e.get('execTime', 0))} {e.get('execType')} "
+              f"side={e.get('side')} qty={e.get('execQty')} closedSize={e.get('closedSize')} "
+              f"price={e.get('execPrice')} fee={e.get('execFee')}")
+        for r in recs:
+            print(f"    журнал:     {ts(r['transactionTime'])} side={r.get('side')} "
+                  f"qty={r.get('qty')} size={r.get('size')} price={r.get('tradePrice')} "
+                  f"cashFlow={r.get('cashFlow')} fee={r.get('fee')} change={r.get('change')}")
+
     # 3. Бег объёма по исполнениям против size из журнала.
     #    Сравниваем после ВСЕХ сделок одного момента (внутри одной миллисекунды
     #    порядок в журнале и в исполнениях может различаться).
