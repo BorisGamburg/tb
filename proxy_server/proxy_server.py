@@ -6,6 +6,7 @@ from prog.proxy_server.balance_mng import BalanceMng
 from prog.proxy_server.pos_mng import PositionMng
 from prog.proxy_server.active_order_mng import ActiveOrderMng
 from prog.proxy_server.ticker_mng import TickerManager
+from prog.proxy_server.execution_recorder import ExecutionRecorder
 
 
 class ProxyServer:
@@ -21,6 +22,9 @@ class ProxyServer:
         
         # Автономный менеджер истории
         self.active_order_mng = ActiveOrderMng(shared_proxy=shared_proxy)
+
+        # Запись всех исполнений из WebSocket в Postgres (нужен PG_DSN)
+        self.execution_recorder = ExecutionRecorder.from_env(shared_proxy)
         
         # Настройка ZMQ контекста
         self.context = zmq.Context.instance()
@@ -188,4 +192,5 @@ class ProxyServer:
         self.ticker_mng.stop()
         self.active_order_mng.stop()
         self.position_service.stop()
+        self.execution_recorder.stop()
         self.context.term()
