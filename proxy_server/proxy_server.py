@@ -7,6 +7,7 @@ from prog.proxy_server.pos_mng import PositionMng
 from prog.proxy_server.active_order_mng import ActiveOrderMng
 from prog.proxy_server.ticker_mng import TickerManager
 from prog.proxy_server.execution_recorder import ExecutionRecorder
+from prog.proxy_server.cashflow_mng import CashflowMng
 
 
 class ProxyServer:
@@ -25,6 +26,13 @@ class ProxyServer:
 
         # Запись всех исполнений из WebSocket в Postgres (нужен PG_DSN)
         self.execution_recorder = ExecutionRecorder.from_env(shared_proxy)
+
+        # Денежный поток позиций по исполнениям (get_side_cashflow)
+        self.cashflow_mng = CashflowMng(
+            shared_proxy=shared_proxy,
+            recorder=self.execution_recorder,
+            position_service=self.position_service,
+        )
         
         # Настройка ZMQ контекста
         self.context = zmq.Context.instance()
@@ -125,6 +133,10 @@ class ProxyServer:
             symbol = payload["symbol"]
             return self.ticker_mng.get(symbol)                     
             
+        elif cmd == "get_side_cashflow":
+            return self.cashflow_mng.get(
+                payload["symbol"], payload["side"], payload["since"])
+
         elif cmd == "proxy":
             return self._handle_direct_proxy(payload)
 
@@ -192,5 +204,6 @@ class ProxyServer:
         self.ticker_mng.stop()
         self.active_order_mng.stop()
         self.position_service.stop()
+        self.cashflow_mng.stop()
         self.execution_recorder.stop()
         self.context.term()

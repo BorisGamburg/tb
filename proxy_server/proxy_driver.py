@@ -106,6 +106,19 @@ class ProxyDriver:
         """Получение данных конкретной позиции."""
         return self._execute("get_positions", {"symbol": symbol.upper(), "side": side})
 
+    def get_side_cashflow(self, symbol: str, side: str, since: str) -> dict:
+        """Денежный поток позиции по исполнениям с даты since ("YYYY-MM-DD", UTC).
+
+        side: "Sell" (шорт) или "Buy" (лонг).
+        Возвращает dict: status ("ok" | "loading" | "mismatch" | "error"),
+        message, cash, trades_cash, fees, funding, qty, exchange_qty,
+        qty_diff, updated_at. Результат позиции:
+            шорт: cash - qty * ask        лонг: cash + qty * bid
+        Пока status == "loading", запрос нужно повторять.
+        """
+        return self._execute("get_side_cashflow", {
+            "symbol": symbol.upper(), "side": side, "since": since})
+
     def get_active_orders(self, symbol: str) -> list:
         """Получение списка активных ордеров из памяти прокси."""
         result = self._execute("get_active_orders", {"symbol": symbol.upper()})

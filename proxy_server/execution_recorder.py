@@ -82,16 +82,18 @@ def row_from_execution(rec: dict) -> tuple:
     )
 
 
+def linear_records(recs) -> list:
+    """Только исполнения linear-контрактов с execId и execTime."""
+    return [
+        rec for rec in recs or []
+        if rec.get("category", "linear") == "linear"
+        and rec.get("execId") and rec.get("execTime")
+    ]
+
+
 def rows_from_ws_message(msg: dict) -> list:
     """Сообщение потока execution -> строки таблицы (только linear)."""
-    rows = []
-    for rec in msg.get("data") or []:
-        if rec.get("category", "linear") != "linear":
-            continue
-        if not rec.get("execId") or not rec.get("execTime"):
-            continue
-        rows.append(row_from_execution(rec))
-    return rows
+    return [row_from_execution(rec) for rec in linear_records(msg.get("data"))]
 
 
 # --- Запись в базу ----------------------------------------------------------
@@ -171,6 +173,10 @@ class ExecutionRecorder:
         self.last_received_at = None
         self.last_error = None
 
+        # Подписчики на новые исполнения из WebSocket (например, CashflowMng).
+        # Получают список записей Bybit (dict) сразу, до записи в базу.
+        self._listeners = []
+
         self.ws = None
         self._thread = None
         if not self.enabled:
@@ -202,15 +208,33 @@ class ExecutionRecorder:
             return cls(shared_proxy, writer=None)
         return cls(shared_proxy, writer=PgExecutionWriter(dsn))
 
-    # Колбэк WebSocket: только разбор и очередь, без базы.
+    def add_listener(self, callback):
+        """callback(records): records - список исполнений Bybit (dict)."""
+        self._listeners.append(callback)
+
+    def enqueue_records(self, records):
+        """Записать в базу исполнения, полученные не из WebSocket (REST)."""
+        if not self.enabled:
+            return
+        rows = [row_from_execution(rec) for rec in linear_records(records)]
+        if rows:
+            self._queue.put(rows)
+
+    # Колбэк WebSocket: разбор, подписчики и очередь, без базы.
     def on_ws_message(self, msg):
         try:
-            rows = rows_from_ws_message(msg)
+            records = linear_records(msg.get("data"))
+            rows = [row_from_execution(rec) for rec in records]
         except Exception as e:
             self.logger.error(f"❌ ExecutionRecorder: не разобрано сообщение: {e} | {msg}")
             return
         if not rows:
             return
+        for callback in self._listeners:
+            try:
+                callback(records)
+            except Exception as e:
+                self.logger.error(f"❌ ExecutionRecorder: ошибка подписчика: {e}")
         with self._stats_lock:
             self.received += len(rows)
             self.last_received_at = time.time()
