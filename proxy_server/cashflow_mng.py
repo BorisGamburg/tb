@@ -20,23 +20,28 @@
 Результат позиции считает бот:
   шорт: cash - qty * ask        лонг: cash + qty * bid
 
-Как работает:
-  * при первом запросе по (символ, сторона, дата) proxy прямо в этом
-    запросе загружает всю историю символа с даты через REST, сразу пишет
-    её в базу (своим соединением, не через очередь) и только потом
-    отвечает; одновременный второй запрос ждёт окончания этой загрузки
-    (блокировка), повторной загрузки нет. Бот вызывает это с тайм-аутом
-    10 минут и одной попыткой (см. ProxyDriver.get_side_cashflow);
+Проверенный период. В таблице bybit_executions_sync для каждого символа
+записано, за какой период история в bybit_executions полностью сверена
+с Bybit REST (verified_from .. verified_until). Отметка сдвигается только
+после успешной записи исполнений в базу.
+
+Всё синхронно, внутри запросов ботов (фоновых потоков нет):
+  * первый запрос по (символ, сторона, дата):
+      - отметки нет  -> REST с даты до сейчас, запись в базу, отметка;
+      - дата раньше verified_from -> догрузка только недостающего начала;
+      - всегда       -> догрузка от verified_until (с запасом) до сейчас;
+    суммы за проверенный период - одним SQL-запросом из базы, к ним
+    прибавляется только то, что новее (догрузка и WebSocket).
+    Одновременные запросы по символу ждут на блокировке символа.
   * новые исполнения из WebSocket прибавляются к суммам сразу;
-  * учёт по паре execId + side: одно исполнение из REST, WebSocket и
-    сверки считается ровно один раз, а обе стороны самосделки и funding
-    лонга/шорта (один execId, разные side) - как разные записи;
-  * плановая сверка через REST раз в ~15 минут (случайное отклонение),
-    по каждому символу свой таймер;
+  * сверка через REST - при очередном запросе, раз в 12-18 минут или
+    сразу при расхождении объёма; неудачная сверка - не ошибка для бота;
   * сверка объёма с позицией на бирже: расхождение больше полшага
-    дольше MISMATCH_GRACE секунд -> статус "mismatch" (отдаются последние
-    правильные суммы), внеочередная сверка, через 2 минуты - Telegram;
-  * символ, который никто не спрашивал 30 минут, убирается.
+    дольше MISMATCH_GRACE секунд -> "mismatch" (последние правильные
+    суммы) и внеочередная сверка, через 2 минуты - Telegram.
+
+Учёт по ключу execId + side: одно исполнение считается ровно один раз,
+обе стороны самосделки и funding лонга/шорта - как разные записи.
 
 Отнесение исполнения к позиции (как в tools/calc_closed_lots.py):
   шорт: открытие Sell с closed_size = 0, закрытие Buy с closed_size > 0,
@@ -136,9 +141,121 @@ def contribution(rec: dict, side: str) -> Contribution | None:
     return Contribution(trades_cash=cash, fees=-fee, qty=qty * qty_sign)
 
 
+
+def ms_to_dt(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+
+
+def dt_to_ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+# --- База -------------------------------------------------------------------
+
+class PgCashflowStore:
+    """Все операции менеджера сумм с базой. Одно соединение, под блокировкой."""
+
+    def __init__(self, dsn: str, table: str = "bybit_executions",
+                 sync_table: str = "bybit_executions_sync"):
+        self.writer = PgExecutionWriter(dsn, table)
+        self.table = table
+        self.sync_table = sync_table
+        self.lock = threading.Lock()
+
+    def _run(self, fn):
+        with self.lock:
+            conn = self.writer._connect()
+            try:
+                result = fn(conn)
+                conn.commit()
+                return result
+            except Exception as e:
+                self.writer.close()
+                name = type(e).__name__
+                if name == "UndefinedTable":
+                    raise RuntimeError(
+                        f"нет таблицы в базе ({e}). Нужны {self.table} и {self.sync_table}")
+                raise
+
+    def get_sync(self, symbol: str):
+        """(verified_from_ms, verified_until_ms) или None."""
+        def fn(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT verified_from, verified_until FROM {self.sync_table} "
+                    f"WHERE symbol = %s", (symbol,))
+                row = cur.fetchone()
+            return (dt_to_ms(row[0]), dt_to_ms(row[1])) if row else None
+        return self._run(fn)
+
+    def set_sync(self, symbol: str, from_ms: int, until_ms: int):
+        def fn(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"INSERT INTO {self.sync_table} "
+                    f"(symbol, verified_from, verified_until, updated_at) "
+                    f"VALUES (%s, %s, %s, now()) ON CONFLICT (symbol) DO UPDATE SET "
+                    f"verified_from = EXCLUDED.verified_from, "
+                    f"verified_until = EXCLUDED.verified_until, updated_at = now()",
+                    (symbol, ms_to_dt(from_ms), ms_to_dt(until_ms)))
+        self._run(fn)
+
+    def insert(self, records) -> int:
+        """Записать исполнения Bybit (dict). Возвращает число новых строк."""
+        rows = [row_from_execution(rec) for rec in linear_records(records)]
+        rows = list({(r[0], r[SIDE_IDX]): r for r in rows}.values())
+        with self.lock:
+            return len(self.writer.insert(rows))
+
+    def side_sums(self, symbol: str, side: str, from_ms: int, until_ms: int) -> dict:
+        """Суммы позиции side за [from_ms, until_ms] - те же правила, что contribution()."""
+        cfg = SIDES[side]
+        query = f"""
+            WITH x AS (
+                SELECT exec_type, side, exec_price, exec_qty,
+                       COALESCE(exec_fee, 0) AS fee,
+                       COALESCE(closed_size, 0) AS closed
+                FROM {self.table}
+                WHERE symbol = %(symbol)s
+                  AND exec_time >= %(from)s AND exec_time <= %(until)s
+            ), t AS (
+                SELECT *, CASE
+                    WHEN side = %(open)s AND closed = 0 THEN 1
+                    WHEN side = %(close)s AND closed > 0 THEN -1
+                END AS sign
+                FROM x WHERE exec_type IN ('Trade', 'AdlTrade', 'BustTrade')
+            )
+            SELECT
+              (SELECT COALESCE(SUM(CASE WHEN side = 'Sell' THEN exec_price * exec_qty
+                                        ELSE -exec_price * exec_qty END), 0)
+                 FROM t WHERE sign IS NOT NULL),
+              (SELECT COALESCE(SUM(-fee), 0) FROM t WHERE sign IS NOT NULL),
+              (SELECT COALESCE(SUM(-fee), 0) FROM x
+                 WHERE exec_type = 'Funding' AND side = %(funding)s),
+              (SELECT COALESCE(SUM(sign * exec_qty), 0) FROM t WHERE sign IS NOT NULL)
+        """
+        params = {"symbol": symbol, "from": ms_to_dt(from_ms), "until": ms_to_dt(until_ms),
+                  "open": cfg["open_side"], "close": cfg["close_side"],
+                  "funding": cfg["funding_side"]}
+
+        def fn(conn):
+            with conn.cursor() as cur:
+                cur.execute(query, params)
+                row = cur.fetchone()
+            return {"trades_cash": D(row[0]), "fees": D(row[1]),
+                    "funding": D(row[2]), "qty": D(row[3])}
+        return self._run(fn)
+
+
+# --- Суммы одной позиции ----------------------------------------------------
+
 @dataclass
 class SideState:
-    """Суммы по одной позиции (символ, сторона, дата)."""
+    """Суммы по одной позиции (символ, сторона, дата).
+
+    Суммы = база (SQL за проверенный период до base_until_ms)
+          + исполнения новее base_until_ms (догрузки, сверки, WebSocket).
+    """
     symbol: str
     side: str
     since: str
@@ -151,31 +268,37 @@ class SideState:
     funding: Decimal = Decimal(0)
     qty: Decimal = Decimal(0)
     updated_at: float = 0.0
-    last_access: float = field(default_factory=time.time)
     error_at: float = 0.0
+    base_until_ms: int = 0
 
-    counted: set = field(default_factory=set)       # учтённые ключи execId:side
+    counted: set = field(default_factory=set)       # учтённые ключи execId:side (новее базы)
+    pending: list = field(default_factory=list)     # исполнения WebSocket во время загрузки
     last_good: dict | None = None                   # последние согласованные суммы
     mismatch_since: float | None = None
     mismatch_alerted: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
-    # Загрузка истории: держится всё время загрузки, чтобы одновременный
-    # запрос подождал её окончания, а не начал вторую. Отдельно от lock,
-    # чтобы исполнения из WebSocket не ждали загрузку.
-    load_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def set_base(self, base: dict, until_ms: int):
+        self.trades_cash = base["trades_cash"]
+        self.fees = base["fees"]
+        self.funding = base["funding"]
+        self.qty = base["qty"]
+        self.base_until_ms = until_ms
+        self.counted = set()
+        self.updated_at = time.time()
 
     def add(self, records) -> int:
-        """Учесть исполнения (повторы по exec_id пропускаются). Вызывать под lock."""
+        """Учесть исполнения новее базы (повторы по execId:side пропускаются).
+        Вызывать под lock."""
         added = 0
         for rec in records:
-            if not rec.get("execId"):
+            if not rec.get("execId") or rec.get("symbol") != self.symbol:
                 continue
+            t = int(rec.get("execTime", 0))
+            if t < self.since_ms or t <= self.base_until_ms:
+                continue                     # до даты или уже в базе
             key = exec_key(rec)
             if key in self.counted:
-                continue
-            if rec.get("symbol") != self.symbol:
-                continue
-            if int(rec.get("execTime", 0)) < self.since_ms:
                 continue
             self.counted.add(key)
             c = contribution(rec, self.side)
@@ -201,49 +324,41 @@ class SideState:
         }
 
 
+# --- Менеджер ---------------------------------------------------------------
+
 class CashflowMng:
     RECONCILE_MIN = 12 * 60          # сек: плановая сверка раз в 12-18 минут
     RECONCILE_MAX = 18 * 60
-    RECONCILE_OVERLAP_MS = 10 * 60 * 1000   # запас сверки назад, 10 минут
+    RECONCILE_RETRY = 60.0           # сек: повтор после неудачной сверки
+    OVERLAP_MS = 10 * 60 * 1000      # запас догрузки назад от verified_until
+    REST_LAG_MS = 60 * 1000          # последняя минута не считается проверенной
     MISMATCH_GRACE = 5.0             # сек: короткое расхождение - не ошибка
     MISMATCH_ALERT_AFTER = 120.0     # сек расхождения до сообщения в Telegram
-    IDLE_TIMEOUT = 30 * 60           # сек без запросов - символ убирается
     ERROR_RETRY_AFTER = 60.0         # сек: после ошибки загрузки следующий запрос пробует снова
-    LOOP_INTERVAL = 1.0
 
-    def __init__(self, shared_proxy, recorder, position_service,
-                 start_thread=True, writer=None):
+    def __init__(self, shared_proxy, recorder, position_service, store=None):
         self.shared_proxy = shared_proxy
         self.logger = shared_proxy.logger
         self.driver = shared_proxy.exchange_driver
         self.recorder = recorder
         self.positions = position_service
 
-        # Своё соединение с базой для синхронной записи истории: соединение
-        # потока записи из WebSocket из другого потока использовать нельзя.
-        if writer is None and recorder.enabled:
-            writer = PgExecutionWriter(recorder.writer.dsn, recorder.writer.table)
-        self.writer = writer
-        self._db_lock = threading.Lock()   # одно соединение - одна запись за раз
+        # Своё соединение с базой: соединение потока записи из WebSocket
+        # из другого потока использовать нельзя.
+        if store is None and recorder.enabled:
+            store = PgCashflowStore(recorder.writer.dsn, recorder.writer.table)
+        self.store = store
 
         self._states: dict[tuple, SideState] = {}
         self._states_lock = threading.Lock()
+        self._symbol_locks: dict[str, threading.Lock] = {}
         self._qty_steps: dict[str, Decimal] = {}
 
-        # Сверки по символу: время следующей и с какого момента сверять
+        # Сверки по символу
         self._next_reconcile: dict[str, float] = {}
-        self._reconciled_until: dict[str, int] = {}
         self._urgent: set = set()
-        self._sched_lock = threading.Lock()
 
-        self._stop_event = threading.Event()
         recorder.add_listener(self.on_ws_executions)
-
-        self._thread = None
-        if start_thread:
-            self._thread = threading.Thread(
-                target=self._loop, name="CashflowMng", daemon=True)
-            self._thread.start()
 
     # --- Запрос бота -----------------------------------------------------
 
@@ -251,7 +366,7 @@ class CashflowMng:
         symbol = symbol.upper()
         if side not in SIDES:
             return {"status": "error", "message": f"Неверная сторона: {side!r}"}
-        if not self.recorder.enabled:
+        if not self.recorder.enabled or self.store is None:
             return {"status": "error",
                     "message": "PG_DSN не задана: запись исполнений в proxy отключена"}
         try:
@@ -267,17 +382,19 @@ class CashflowMng:
                 state = None                 # повторная попытка загрузки
             if state is None:
                 state = SideState(symbol=symbol, side=side, since=since,
-                                  since_ms=int(since_dt.timestamp() * 1000))
+                                  since_ms=dt_to_ms(since_dt))
                 self._states[key] = state
+            sym_lock = self._symbol_locks.setdefault(symbol, threading.Lock())
 
-        # Синхронная загрузка истории прямо в этом запросе. Второй запрос
-        # по тому же ключу ждёт здесь окончания первой загрузки.
-        with state.load_lock:
+        # Загрузки и сверки символа - по одной за раз; остальные запросы
+        # по этому символу ждут здесь.
+        with sym_lock:
             if state.status == "new":
                 self._initial_load(state)
+            elif state.status in ("ok", "mismatch") and self._reconcile_due(symbol):
+                self._reconcile_safe(symbol)
 
         with state.lock:
-            state.last_access = time.time()
             if state.status == "error":
                 return {"status": "error", "message": state.message}
             return self._check_and_answer(state)
@@ -306,7 +423,7 @@ class CashflowMng:
             self.logger.warning(
                 f"⚠️ Cashflow {state.symbol} {state.side}: объём по исполнениям "
                 f"{state.qty} != на бирже {exchange_qty} (разница {diff}), сверяю")
-            self._request_reconcile(state.symbol)
+            self._urgent.add(state.symbol)
 
         duration = now - state.mismatch_since
         if duration >= self.MISMATCH_ALERT_AFTER and not state.mismatch_alerted:
@@ -333,10 +450,13 @@ class CashflowMng:
 
     def on_ws_executions(self, records):
         with self._states_lock:
-            states = [s for s in self._states.values()]
+            states = list(self._states.values())
         for state in states:
             with state.lock:
-                state.add(records)
+                if state.status == "new":
+                    state.pending.extend(records)    # учтём после загрузки
+                elif state.status in ("ok", "mismatch"):
+                    state.add(records)
 
     # --- REST --------------------------------------------------------------
 
@@ -363,67 +483,95 @@ class CashflowMng:
             window_start = window_end + 1
         return result
 
-    def _write_db(self, records) -> int:
-        """Синхронная запись исполнений в базу. Ошибка - исключение."""
-        rows = [row_from_execution(rec) for rec in linear_records(records)]
-        # одно исполнение может прийти дважды - ключ (exec_id, side)
-        rows = list({(r[0], r[SIDE_IDX]): r for r in rows}.values())
-        with self._db_lock:
-            return len(self.writer.insert(rows))
+    def _load_range(self, symbol: str, start_ms: int, end_ms: int) -> list:
+        """REST за период -> сразу в базу. Возвращает загруженные исполнения."""
+        try:
+            records = self._fetch_rest(symbol, start_ms, end_ms)
+        except Exception as e:
+            raise RuntimeError(f"Bybit REST: {e}")
+        try:
+            self.store.insert(records)
+        except Exception as e:
+            raise RuntimeError(f"запись в базу: {e}")
+        return records
+
+    def _catch_up(self, symbol: str) -> tuple[list, int]:
+        """Догрузить символ от verified_until до сейчас, сдвинуть отметку.
+        Возвращает (исполнения догрузки, новый verified_until). Вызывать под
+        блокировкой символа; отметка должна существовать."""
+        v_from, v_until = self.store.get_sync(symbol)
+        now_ms = int(time.time() * 1000)
+        records = self._load_range(symbol, v_until - self.OVERLAP_MS, now_ms)
+        new_until = max(v_until, now_ms - self.REST_LAG_MS)
+        self.store.set_sync(symbol, v_from, new_until)
+        return records, new_until
 
     def _initial_load(self, state: SideState):
-        """Загрузка истории с даты. Вызывать под state.load_lock."""
+        """Первый запрос по позиции. Вызывать под блокировкой символа."""
         start = time.time()
-        self.logger.info(
-            f"📒 Cashflow: {state.symbol} {state.side} с {state.since} - загружаю историю")
+        symbol = state.symbol
         try:
+            sync = self.store.get_sync(symbol)
             now_ms = int(time.time() * 1000)
-            try:
-                records = self._fetch_rest(state.symbol, state.since_ms, now_ms)
-            except Exception as e:
-                raise RuntimeError(f"Bybit REST: {e}")
-            try:
-                inserted = self._write_db(records)
-            except Exception as e:
-                raise RuntimeError(f"запись в базу: {e}")
+            if sync is None:
+                # Символ впервые: полная загрузка с даты
+                self.logger.info(f"📒 Cashflow {symbol}: первая загрузка истории с {state.since}")
+                self._load_range(symbol, state.since_ms, now_ms)
+                self.store.set_sync(symbol, state.since_ms, now_ms - self.REST_LAG_MS)
+            elif state.since_ms < sync[0]:
+                # Дата раньше проверенного периода: догружаем только начало
+                self.logger.info(
+                    f"📒 Cashflow {symbol}: догружаю начало {state.since} .. "
+                    f"{ms_to_dt(sync[0]):%Y-%m-%d %H:%M}")
+                self._load_range(symbol, state.since_ms, sync[0])
+                self.store.set_sync(symbol, state.since_ms, sync[1])
+
+            catch_up, until_ms = self._catch_up(symbol)
+            base = self.store.side_sums(symbol, state.side, state.since_ms, until_ms)
+
             with state.lock:
-                state.add(records)
+                state.set_base(base, until_ms)
+                state.add(catch_up)
+                state.add(state.pending)
+                state.pending = []
                 if state.qty < 0:
                     raise ValueError(
                         f"закрытий больше, чем открытий (объём {state.qty}): "
                         f"на дату {state.since} позиция не была нулевой")
                 state.status = "ok"
-                state.updated_at = time.time()
-            with self._sched_lock:
-                self._reconciled_until.setdefault(state.symbol, now_ms)
-                self._next_reconcile.setdefault(state.symbol, self._next_time())
+            self._next_reconcile.setdefault(symbol, self._next_time())
             self.logger.info(
-                f"✅ Cashflow {state.symbol} {state.side} с {state.since}: "
-                f"загружено {len(records)} исполнений (новых в базе {inserted}), "
-                f"объём {state.qty}, {time.time() - start:.1f} с")
+                f"✅ Cashflow {symbol} {state.side} с {state.since}: объём {state.qty}, "
+                f"{time.time() - start:.1f} с")
         except Exception as e:
             with state.lock:
                 state.status = "error"
                 state.error_at = time.time()
+                state.pending = []
                 state.message = f"загрузка истории не удалась: {e}"
-            self.logger.error(f"❌ Cashflow {state.symbol} {state.side}: {state.message}")
+            self.logger.error(f"❌ Cashflow {symbol} {state.side}: {state.message}")
+
+    # --- Сверки (внутри запросов) -----------------------------------------
 
     def _next_time(self) -> float:
         return time.time() + random.uniform(self.RECONCILE_MIN, self.RECONCILE_MAX)
 
-    def _request_reconcile(self, symbol: str):
-        with self._sched_lock:
-            self._urgent.add(symbol)
+    def _reconcile_due(self, symbol: str) -> bool:
+        if symbol in self._urgent:
+            return True
+        return time.time() >= self._next_reconcile.get(symbol, float("inf"))
 
-    def _reconcile(self, symbol: str):
-        with self._sched_lock:
-            start_ms = self._reconciled_until.get(symbol)
-        if start_ms is None:
+    def _reconcile_safe(self, symbol: str):
+        """Сверка символа. Неудача - не ошибка для бота: лог и повтор позже.
+        Вызывать под блокировкой символа."""
+        self._urgent.discard(symbol)
+        try:
+            records, _ = self._catch_up(symbol)
+        except Exception as e:
+            self._next_reconcile[symbol] = time.time() + self.RECONCILE_RETRY
+            self.logger.error(f"❌ Cashflow {symbol}: сверка не удалась: {e}")
             return
-        now_ms = int(time.time() * 1000)
-        records = self._fetch_rest(
-            symbol, start_ms - self.RECONCILE_OVERLAP_MS, now_ms)
-        self.recorder.enqueue_records(records)
+        self._next_reconcile[symbol] = self._next_time()
         added = 0
         with self._states_lock:
             states = [s for s in self._states.values() if s.symbol == symbol]
@@ -431,61 +579,10 @@ class CashflowMng:
             with state.lock:
                 if state.status in ("ok", "mismatch"):
                     added += state.add(records)
-        with self._sched_lock:
-            self._reconciled_until[symbol] = now_ms
         if added:
             self.logger.warning(
                 f"⚠️ Cashflow {symbol}: сверка нашла {added} исполнений, "
                 f"не пришедших из WebSocket")
-
-    # --- Фоновый цикл: сверки, расхождения, дворник ------------------------
-
-    def _loop(self):
-        while not self._stop_event.wait(self.LOOP_INTERVAL):
-            try:
-                self._tick()
-            except Exception as e:
-                self.logger.error(f"❌ Cashflow: ошибка фонового цикла: {e}")
-
-    def _tick(self):
-        now = time.time()
-
-        # Дворник
-        with self._states_lock:
-            for key, state in list(self._states.items()):
-                if now - state.last_access > self.IDLE_TIMEOUT:
-                    del self._states[key]
-                    self.logger.info(
-                        f"🧹 Cashflow: {state.symbol} {state.side} не запрашивался "
-                        f"{self.IDLE_TIMEOUT // 60} мин, убран")
-            symbols = {s.symbol for s in self._states.values()}
-
-        # Сверки: внеочередные и плановые
-        with self._sched_lock:
-            for symbol in list(self._next_reconcile):
-                if symbol not in symbols:
-                    self._next_reconcile.pop(symbol, None)
-                    self._reconciled_until.pop(symbol, None)
-                    self._urgent.discard(symbol)
-            due = [s for s in self._next_reconcile
-                   if s in self._urgent or now >= self._next_reconcile[s]]
-            for symbol in due:
-                self._urgent.discard(symbol)
-                self._next_reconcile[symbol] = self._next_time()
-
-        for symbol in due:
-            try:
-                self._reconcile(symbol)
-            except Exception as e:
-                self.logger.error(f"❌ Cashflow {symbol}: сверка не удалась: {e}")
-
-        # Расхождения проверяем и без запросов ботов (для Telegram и сверки)
-        with self._states_lock:
-            states = list(self._states.values())
-        for state in states:
-            with state.lock:
-                if state.status in ("ok", "mismatch"):
-                    self._check_and_answer(state)
 
     # --- Шаг объёма --------------------------------------------------------
 
@@ -498,6 +595,5 @@ class CashflowMng:
         return step
 
     def stop(self):
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
+        """Фоновых потоков нет - останавливать нечего."""
+        pass
