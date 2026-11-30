@@ -120,3 +120,27 @@ def test_disabled_without_writer():
     rec.on_ws_message(WS_MSG)                   # не падает, ничего не делает
     assert rec.enabled is False
     rec.stop()
+
+
+def test_self_trade_two_rows():
+    """Самосделка: один execId, разные orderId - в базу идут обе строки."""
+    import copy
+    msg = copy.deepcopy(WS_MSG)
+    other = copy.deepcopy(msg["data"][0])
+    other["orderId"], other["side"] = "o-2", "Sell"
+    msg["data"] = [msg["data"][0], other]
+    writer = FakeWriterByOrder()
+    rec = ExecutionRecorder(FakeProxy(), writer=writer, start_ws=False)
+    try:
+        rec.on_ws_message(msg)
+        assert _wait(lambda: rec.inserted == 2)
+    finally:
+        rec.stop()
+
+
+class FakeWriterByOrder(FakeWriter):
+    def insert(self, rows):
+        idx = COLUMNS.index("order_id")
+        new = [r for r in rows if (r[0], r[idx]) not in self.ids]
+        self.ids.update((r[0], r[idx]) for r in new)
+        return [r[0] for r in new]

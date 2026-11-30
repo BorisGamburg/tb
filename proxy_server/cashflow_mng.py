@@ -25,8 +25,9 @@
     в фоне загружается вся история символа с даты через REST
     (и пишется в базу через ExecutionRecorder);
   * новые исполнения из WebSocket прибавляются к суммам сразу;
-  * учёт по exec_id: одно исполнение из REST, WebSocket и сверки
-    считается ровно один раз;
+  * учёт по паре execId + orderId: одно исполнение из REST, WebSocket и
+    сверки считается ровно один раз, а обе стороны самосделки (один
+    execId, разные ордера) - как два исполнения;
   * плановая сверка через REST раз в ~15 минут (случайное отклонение),
     по каждому символу свой таймер;
   * сверка объёма с позицией на бирже: расхождение больше полшага
@@ -56,6 +57,15 @@ SIDES = {
 
 MS_IN_DAY = 24 * 60 * 60 * 1000
 REST_WINDOW_MS = 7 * MS_IN_DAY       # Bybit отдаёт исполнения окнами до 7 дней
+
+
+def exec_key(rec: dict) -> str:
+    """Уникальный ключ исполнения: execId + orderId.
+
+    При самосделке (наши ордера исполнились друг против друга) у обеих
+    сторон один execId, но разные ордера - это два разных исполнения.
+    """
+    return f"{rec.get('execId')}:{rec.get('orderId') or ''}"
 
 
 def D(value) -> Decimal:
@@ -133,7 +143,7 @@ class SideState:
     last_access: float = field(default_factory=time.time)
     error_at: float = 0.0
 
-    counted: set = field(default_factory=set)       # учтённые exec_id
+    counted: set = field(default_factory=set)       # учтённые ключи execId:orderId
     last_good: dict | None = None                   # последние согласованные суммы
     mismatch_since: float | None = None
     mismatch_alerted: bool = False
@@ -143,14 +153,16 @@ class SideState:
         """Учесть исполнения (повторы по exec_id пропускаются). Вызывать под lock."""
         added = 0
         for rec in records:
-            exec_id = rec.get("execId")
-            if not exec_id or exec_id in self.counted:
+            if not rec.get("execId"):
+                continue
+            key = exec_key(rec)
+            if key in self.counted:
                 continue
             if rec.get("symbol") != self.symbol:
                 continue
             if int(rec.get("execTime", 0)) < self.since_ms:
                 continue
-            self.counted.add(exec_id)
+            self.counted.add(key)
             c = contribution(rec, self.side)
             if c is None:
                 continue

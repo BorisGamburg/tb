@@ -4,7 +4,8 @@
   * proxy подписывается на поток исполнений аккаунта (все символы);
   * каждое исполнение linear-контрактов пишется в таблицу bybit_executions
     (те же колонки, что у tools/load_executions_to_pg.py);
-  * дубли по exec_id база отбрасывает (ON CONFLICT DO NOTHING);
+  * дубли база отбрасывает (ON CONFLICT DO NOTHING) по уникальному
+    ключу (exec_id, order_id): у сторон самосделки exec_id общий;
   * запросов к REST API нет.
 
 Колбэк WebSocket ничего не пишет сам: он только кладёт строки в очередь.
@@ -32,6 +33,7 @@ COLUMNS = (
     "fee_currency", "is_maker", "order_id", "order_link_id",
     "order_type", "closed_size", "raw",
 )
+ORDER_ID_IDX = COLUMNS.index("order_id")
 
 
 # --- Преобразование записи Bybit в строку таблицы ---------------------------
@@ -260,8 +262,10 @@ class ExecutionRecorder:
                         break
 
             if pending:
-                # Одно исполнение может попасть в пачку дважды - оставляем одно
-                unique = list({row[0]: row for row in pending}.values())
+                # Одно исполнение может попасть в пачку дважды - оставляем одно.
+                # Ключ - exec_id + order_id: у сторон самосделки exec_id общий.
+                unique = list({(row[0], row[ORDER_ID_IDX]): row
+                               for row in pending}.values())
                 try:
                     ids = self.writer.insert(unique)
                     with self._stats_lock:

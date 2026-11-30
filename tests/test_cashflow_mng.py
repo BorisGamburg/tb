@@ -183,3 +183,18 @@ def test_bad_arguments():
     assert mng.get("ARIAUSDT", "Short", SINCE)["status"] == "error"
     assert mng.get("ARIAUSDT", "Sell", "01.10.2026")["status"] == "error"
     assert mng.get("ARIAUSDT", "Sell", "2099-01-01")["status"] == "error"
+
+
+def test_self_trade_both_sides_counted():
+    """Самосделка: наш Sell (закрытие лонга) исполнился против нашего Buy
+    (закрытие шорта). execId общий, ордера разные - это два исполнения."""
+    sell = ex(20, "Sell", "0.36", 1, fee="0.0001", closed=1)
+    buy = ex(20, "Buy", "0.36", 1, fee="0.0004", closed=1)
+    sell["orderId"], buy["orderId"] = "o-sell", "o-buy"
+    mng, rec, pos, _ = make(HISTORY + [sell, buy], exchange_qty=99)
+    r = get_ready(mng)                       # шорт: 100 - 1 (Buy закрыл шорт)
+    assert r["status"] == "ok"
+    assert r["qty"] == pytest.approx(99)
+    # повтор той же пары из WebSocket не считается
+    rec.listeners[0]([sell, buy])
+    assert mng.get("ARIAUSDT", "Sell", SINCE)["qty"] == pytest.approx(99)

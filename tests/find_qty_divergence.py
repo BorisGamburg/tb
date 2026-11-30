@@ -88,9 +88,11 @@ def main():
                         baseCoin=base, limit=50)
     log = [r for r in log if r.get("symbol") == symbol]
 
-    trades = {e["execId"]: e for e in execs if e.get("execType") != "Funding"}
+    # Ключ - id сделки + id ордера: у сторон самосделки id сделки общий
+    trades = {(e["execId"], e.get("orderId")): e
+              for e in execs if e.get("execType") != "Funding"}
     log_trades = [r for r in log if r.get("type") == "TRADE"]
-    log_ids = {r.get("tradeId") for r in log_trades}
+    log_ids = {(r.get("tradeId"), r.get("orderId")) for r in log_trades}
 
     print(f"\nИсполнений (без funding): {len(trades)}, сделок в журнале: {len(log_trades)}")
 
@@ -107,7 +109,8 @@ def main():
                   f"qty={r.get('qty')} size={r.get('size')} change={r.get('change')}")
 
     # 2. Расхождения между источниками
-    missing_in_execs = [r for r in log_trades if r.get("tradeId") not in trades]
+    missing_in_execs = [r for r in log_trades
+                        if (r.get("tradeId"), r.get("orderId")) not in trades]
     missing_in_log = [e for i, e in trades.items() if i not in log_ids]
     print(f"\nСделки журнала, которых НЕТ в исполнениях: {len(missing_in_execs)}")
     for r in sorted(missing_in_execs, key=lambda r: int(r["transactionTime"]))[:args.show]:
@@ -125,7 +128,7 @@ def main():
     dups = {k: v for k, v in by_id.items() if len(v) > 1}
     print(f"\nСделки, у которых в журнале несколько записей: {len(dups)}")
     for trade_id, recs in dups.items():
-        e = trades.get(trade_id, {})
+        e = next((x for (i, _), x in trades.items() if i == trade_id), {})
         print(f"  tradeId={trade_id}")
         print(f"    исполнение: {ts(e.get('execTime', 0))} {e.get('execType')} "
               f"side={e.get('side')} qty={e.get('execQty')} closedSize={e.get('closedSize')} "
@@ -138,7 +141,7 @@ def main():
     # 3. Бег объёма по исполнениям против size из журнала.
     #    Сравниваем после ВСЕХ сделок одного момента (внутри одной миллисекунды
     #    порядок в журнале и в исполнениях может различаться).
-    log_by_trade = {r.get("tradeId"): r for r in log_trades}
+    log_by_trade = {(r.get("tradeId"), r.get("orderId")): r for r in log_trades}
     q = {"Long": Decimal(0), "Short": Decimal(0)}
     last_size = {"Long": None, "Short": None}      # size из журнала после последней сделки
     last_time = {"Long": None, "Short": None}
@@ -163,7 +166,7 @@ def main():
             else:
                 pos, sign = "Short", -1
             q[pos] += qty * sign
-            rec = log_by_trade.get(e["execId"])
+            rec = log_by_trade.get((e["execId"], e.get("orderId")))
             if rec is not None:
                 touched.setdefault(pos, []).append(abs(D(rec.get("size"))))
         for pos, sizes in touched.items():
@@ -187,7 +190,7 @@ def main():
         for t in sorted(groups):
             if t_bad - 120_000 <= t <= t_bad:
                 for e in groups[t]:
-                    r = log_by_trade.get(e["execId"], {})
+                    r = log_by_trade.get((e["execId"], e.get("orderId")), {})
                     print(f"  {ts(t)}  {e.get('execType'):<9} {e.get('side'):<4} "
                           f"{e.get('execQty'):<4} {e.get('closedSize'):<10} | "
                           f"{r.get('side')} {r.get('qty')} {r.get('size')}  "
