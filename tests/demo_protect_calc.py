@@ -54,13 +54,13 @@ ratio = calc_required_protect_ratio_by_limit(
 loss_limit = max_loss_ratio * balance
 current_ratio = hedge_qty / main_qty
 
-print("ВХОД")
-print(f"  основная позиция:  сторона {main_side}, объём {main_qty} монет, цена входа {main_entry}")
-print(f"  хедж:              объём {hedge_qty} монет, средняя цена входа {hedge_entry}")
-print(f"  текущая цена:      bid {bid}, ask {ask}")
-print(f"  депозит:           {balance}, лимит {max_loss_ratio:.0%} = {loss_limit}")
+print("INPUT")
+print(f"  main:     side={main_side}  qty={main_qty} coin  entry={main_entry}")
+print(f"  hedge:    qty={hedge_qty} coin  entry={hedge_entry}")
+print(f"  price:    bid={bid}  ask={ask}")
+print(f"  deposit:  {balance}  limit {max_loss_ratio:.0%} = {loss_limit}")
 print()
-print("ВЫХОД")
-print(f"  чистый убыток:      {net_loss:.2f}  ({net_loss / loss_limit:.1%} лимита)")
-print(f"  текущая защита:     {current_ratio:.1%}")
-print(f"  требуемая защита:   {ratio:.1%}")
+print("OUTPUT")
+print(f"  net loss:     {net_loss:.2f}  ({net_loss / loss_limit:.1%} of limit)")
+print(f"  cur protect:  {current_ratio:.1%}")
+print(f"  req protect:  {ratio:.1%}")
