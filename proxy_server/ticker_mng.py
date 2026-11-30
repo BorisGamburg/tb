@@ -140,39 +140,52 @@ class TickerManager:
         with entry.lock:
             entry.state = SubscriptionState.SUBSCRIBED     
 
+    # Сколько запрос ждёт, если тикер прямо сейчас подписывается или отписывается
+    BUSY_WAIT_TIMEOUT = 10.0
+
     def get(self, symbol: str) -> TickerSnapshot:
         """
         Возвращает актуальные данные тикера.
+
+        Если тикер прямо сейчас подписывается другим запросом (несколько
+        ботов одновременно спросили новый символ, например после перезапуска
+        proxy) или отписывается сборщиком мусора, запрос ждёт окончания:
+          - подписка удалась            -> отдаём цену;
+          - подписка не удалась         -> пробуем подписаться сами;
+          - отписка закончилась         -> подписываемся заново;
+          - за BUSY_WAIT_TIMEOUT ничего -> TimeoutError.
         """
 
         entry = self._get_entry(symbol)
-        with entry.lock:
-            if entry.state == SubscriptionState.SUBSCRIBED:
-                action = "snapshot"
-            elif entry.state == SubscriptionState.UNSUBSCRIBED:
-                entry.state = SubscriptionState.SUBSCRIBING
-                action = "subscribe"
-            elif entry.state == SubscriptionState.SUBSCRIBING:
-                raise RuntimeError(
-                    f"Тикер '{symbol}' сейчас находится в процессе подписки.\n"
-                    "Возникла крайне редкая ситуация, которая в нормальной работе происходить не должна.\n"
-                    "Перезапустите бота. Если ошибка повторится, необходимо разбираться с TickerManager."
+        deadline = time.time() + self.BUSY_WAIT_TIMEOUT
+
+        while True:
+            with entry.lock:
+                state = entry.state
+                if state == SubscriptionState.SUBSCRIBED:
+                    action = "snapshot"
+                elif state == SubscriptionState.UNSUBSCRIBED:
+                    entry.state = SubscriptionState.SUBSCRIBING
+                    action = "subscribe"
+                else:
+                    # SUBSCRIBING или UNSUBSCRIBING: занят другим потоком
+                    action = "wait"
+
+            if action == "snapshot":
+                return self._snapshot(entry)
+
+            if action == "subscribe":
+                self._subscribe(entry)
+                return self._snapshot(entry)
+
+            if time.time() >= deadline:
+                raise TimeoutError(
+                    f"Тикер '{symbol}': не дождались окончания "
+                    f"{'подписки' if state == SubscriptionState.SUBSCRIBING else 'отписки'} "
+                    f"за {self.BUSY_WAIT_TIMEOUT:g} с."
                 )
-            elif entry.state == SubscriptionState.UNSUBSCRIBING:
-                raise RuntimeError(
-                    f"Тикер '{symbol}' сейчас находится в процессе отписки.\n"
-                    "Возникла крайне редкая ситуация, которая в нормальной работе происходить не должна.\n"
-                    "Перезапустите бота. Если ошибка повторится, необходимо разбираться с TickerManager."
-                )
 
-        if action == "snapshot":
-            return self._snapshot(entry)
-
-        if action == "subscribe":
-            self._subscribe(entry)
-            return self._snapshot(entry)
-
-        raise AssertionError(f"Unknown action: {action}")
+            time.sleep(0.01)
 
     def _unsubscribe(self, symbol: str) -> UnsubscribeResult:
         entry = self._find_entry(symbol)
