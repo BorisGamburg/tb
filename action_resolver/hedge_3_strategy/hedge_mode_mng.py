@@ -269,11 +269,6 @@ class HedgeModeMng:
             self.main_side,
         )
 
-        hedge_pos = self.proxy_driver.get_position(
-            self.symbol,
-            self.hedge_side,
-        )
-
         main_qty = float(main_pos["size"])
 
         if main_qty < 0:
@@ -281,11 +276,10 @@ class HedgeModeMng:
                 f"Invalid main position qty: {main_qty}"
             )
 
-        hedge_position = PositionInfo(
-            side=self.hedge_side,
-            qty=float(hedge_pos["size"]),
-            entry_price=float(hedge_pos["entry_price"]),
-        )
+        # Хедж берём из собственного стека, а не с биржи: в режиме двух
+        # позиций Buy/Sell-позиция на бирже общая с другими ботами
+        # (Pyramid 2, Recovery), и их объём попал бы в хедж.
+        hedge_position = self._get_hedge_position_from_stack()
 
         main_position = PositionInfo(
             side=self.main_side,
@@ -294,6 +288,21 @@ class HedgeModeMng:
         )
 
         return hedge_position, main_position
+
+    def _get_hedge_position_from_stack(self) -> PositionInfo:
+        """Объём хеджа = сумма qty уровней стека,
+        цена входа = средневзвешенная цена уровней."""
+        entries = self.state_store.stack_mng.data.entries
+        qty = sum(e.qty for e in entries)
+        entry_price = (
+            sum(e.qty * e.price for e in entries) / qty
+            if qty > 0 else 0.0
+        )
+        return PositionInfo(
+            side=self.hedge_side,
+            qty=qty,
+            entry_price=entry_price,
+        )
 
     def _calc_main_unrealised_pnl(
         self,
