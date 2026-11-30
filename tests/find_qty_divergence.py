@@ -118,34 +118,54 @@ def main():
         print(f"  {ts(e['execTime'])}  {e.get('execType')} side={e.get('side')} "
               f"qty={e.get('execQty')} closed={e.get('closedSize')} id={e['execId']}")
 
-    # 3. Бег объёма по исполнениям против size из журнала
-    size_by_trade = {r.get("tradeId"): r.get("size") for r in log_trades}
-    long_q = short_q = Decimal(0)
+    # 3. Бег объёма по исполнениям против size из журнала.
+    #    Сравниваем после ВСЕХ сделок одного момента (внутри одной миллисекунды
+    #    порядок в журнале и в исполнениях может различаться).
+    log_by_trade = {r.get("tradeId"): r for r in log_trades}
+    q = {"Long": Decimal(0), "Short": Decimal(0)}
+    last_size = {"Long": None, "Short": None}      # size из журнала после последней сделки
+    last_time = {"Long": None, "Short": None}
     shown = 0
-    print("\nПервые сделки, где size из журнала не совпадает ни с нашим лонгом, ни с шортом:")
-    for e in sorted(trades.values(), key=lambda e: (int(e["execTime"]), e["execId"])):
-        qty, closed, side = D(e["execQty"]), D(e.get("closedSize")), e.get("side")
-        if side == "Buy" and closed == 0:
-            long_q += qty
-        elif side == "Sell" and closed > 0:
-            long_q -= qty
-        elif side == "Sell" and closed == 0:
-            short_q += qty
-        elif side == "Buy" and closed > 0:
-            short_q -= qty
-        size = size_by_trade.get(e["execId"])
-        if size is None:
-            continue
-        size = abs(D(size))
-        if size not in (long_q, short_q):
-            print(f"  {ts(e['execTime'])}  {side} qty={qty} closed={closed}  "
-                  f"журнал size={size}  наш лонг={long_q} шорт={short_q}  id={e['execId']}")
-            shown += 1
-            if shown >= args.show:
-                break
+    print("\nМоменты, где наш объём не совпадает с size из журнала:")
+
+    groups = {}
+    for e in trades.values():
+        groups.setdefault(int(e["execTime"]), []).append(e)
+
+    for t in sorted(groups):
+        touched = {}
+        for e in groups[t]:
+            qty, closed, side = D(e["execQty"]), D(e.get("closedSize")), e.get("side")
+            if side == "Buy" and closed == 0:
+                pos, sign = "Long", 1
+            elif side == "Sell" and closed > 0:
+                pos, sign = "Long", -1
+            elif side == "Sell" and closed == 0:
+                pos, sign = "Short", 1
+            else:
+                pos, sign = "Short", -1
+            q[pos] += qty * sign
+            rec = log_by_trade.get(e["execId"])
+            if rec is not None:
+                touched.setdefault(pos, []).append(abs(D(rec.get("size"))))
+        for pos, sizes in touched.items():
+            # после группы позиция должна совпасть с одним из size группы
+            last_size[pos] = sizes
+            last_time[pos] = t
+            if q[pos] not in sizes:
+                if shown < args.show:
+                    print(f"  {ts(t)}  {pos}: наш {q[pos]}, журнал {sorted(set(sizes))}")
+                shown += 1
     if shown == 0:
         print("  нет")
-    print(f"\nИтог по исполнениям: лонг {long_q}, шорт {short_q}")
+    elif shown > args.show:
+        print(f"  ... всего моментов с расхождением: {shown}")
+
+    print(f"\nИтог по исполнениям:  лонг {q['Long']}, шорт {q['Short']}")
+    for pos in ("Long", "Short"):
+        if last_time[pos] is not None:
+            print(f"Журнал, последняя сделка {pos} ({ts(last_time[pos])}): "
+                  f"size после неё {sorted(set(last_size[pos]))}")
 
 
 if __name__ == "__main__":
