@@ -140,7 +140,7 @@ def test_self_trade_two_rows():
 
 class FakeWriterByOrder(FakeWriter):
     def insert(self, rows):
-        idx = COLUMNS.index("order_id")
+        idx = COLUMNS.index("side")
         new = [r for r in rows if (r[0], r[idx]) not in self.ids]
         self.ids.update((r[0], r[idx]) for r in new)
         return [r[0] for r in new]

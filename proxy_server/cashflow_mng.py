@@ -25,9 +25,9 @@
     в фоне загружается вся история символа с даты через REST
     (и пишется в базу через ExecutionRecorder);
   * новые исполнения из WebSocket прибавляются к суммам сразу;
-  * учёт по паре execId + orderId: одно исполнение из REST, WebSocket и
-    сверки считается ровно один раз, а обе стороны самосделки (один
-    execId, разные ордера) - как два исполнения;
+  * учёт по паре execId + side: одно исполнение из REST, WebSocket и
+    сверки считается ровно один раз, а обе стороны самосделки и funding
+    лонга/шорта (один execId, разные side) - как разные записи;
   * плановая сверка через REST раз в ~15 минут (случайное отклонение),
     по каждому символу свой таймер;
   * сверка объёма с позицией на бирже: расхождение больше полшага
@@ -60,12 +60,13 @@ REST_WINDOW_MS = 7 * MS_IN_DAY       # Bybit отдаёт исполнения �
 
 
 def exec_key(rec: dict) -> str:
-    """Уникальный ключ исполнения: execId + orderId.
+    """Уникальный ключ исполнения: execId + side (как в таблице bybit_executions).
 
-    При самосделке (наши ордера исполнились друг против друга) у обеих
-    сторон один execId, но разные ордера - это два разных исполнения.
+    Один execId бывает у двух записей:
+      * самосделка - наши ордера исполнились друг против друга (Buy и Sell);
+      * funding лонга (Buy) и шорта (Sell).
     """
-    return f"{rec.get('execId')}:{rec.get('orderId') or ''}"
+    return f"{rec.get('execId')}:{rec.get('side') or ''}"
 
 
 def D(value) -> Decimal:
@@ -143,7 +144,7 @@ class SideState:
     last_access: float = field(default_factory=time.time)
     error_at: float = 0.0
 
-    counted: set = field(default_factory=set)       # учтённые ключи execId:orderId
+    counted: set = field(default_factory=set)       # учтённые ключи execId:side
     last_good: dict | None = None                   # последние согласованные суммы
     mismatch_since: float | None = None
     mismatch_alerted: bool = False

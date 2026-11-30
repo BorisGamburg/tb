@@ -198,3 +198,13 @@ def test_self_trade_both_sides_counted():
     # повтор той же пары из WebSocket не считается
     rec.listeners[0]([sell, buy])
     assert mng.get("ARIAUSDT", "Sell", SINCE)["qty"] == pytest.approx(99)
+
+
+def test_funding_long_and_short_same_exec_id():
+    """Funding лонга и шорта приходят с одним execId - учитываются оба."""
+    f_long = ex(30, "Buy", "0", 0, fee="-0.3", etype="Funding")
+    f_short = ex(30, "Sell", "0", 0, fee="0.4", etype="Funding")
+    # лонг первым: раньше он «занимал» execId, и funding шорта терялся
+    mng, _, _, _ = make(HISTORY + [f_long, f_short])
+    r = get_ready(mng)
+    assert r["funding"] == pytest.approx(-0.5 - 0.4)
