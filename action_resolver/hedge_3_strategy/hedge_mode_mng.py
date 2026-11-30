@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 
 from action_resolver.hedge_3_strategy.hedge_mode_selector import (
@@ -24,6 +25,10 @@ from action_resolver.hedge_3_strategy.hedge_unwind import (
     SCHEME_B_TRIGGER_PCT,
 )
 from action_resolver.hedge_3_strategy.hedge_status import HedgeStatus
+from action_resolver.hedge_3_strategy.protect_calc import (
+    calc_breakeven,
+    calc_main_result,
+)
 from action_resolver.hedge_3_strategy.position_info import (
     PositionInfo,
 )
@@ -40,7 +45,11 @@ class HedgeContext:
     prev_work_price: float | None
     hedge_position: PositionInfo
     main_position: PositionInfo
-    main_unrealised_pnl: float
+    main_unrealised_pnl: float      # по средней цене Bybit - только для сравнения
+    main_cash: float                # кэшфлоу основной позиции (proxy)
+    main_cf_qty: float              # объём основной по исполнениям (proxy)
+    main_result: float              # реальный результат основной: прибыль > 0
+    main_breakeven: float | None    # реальная цена безубытка основной
     entries: list
     hedge_qty_ratio: float
     hedge_step_ratio: float
@@ -67,7 +76,10 @@ class HedgeModeMng:
         self.loss_tolerance_ratio = state_store.data.loss_tolerance_pct / 100
         self.hedge_qty_ratio = state_store.data.hedge_qty_pct / 100
         self.protect_max_loss_ratio = state_store.data.protect_max_loss_pct / 100
+        self.cashflow_since = state_store.data.main_cashflow_since.isoformat()
+        self.logger = app_ctx.logger
         self.prev_work_price: float | None = None
+        self._last_cashflow: dict | None = None    # последние суммы со status ok
 
         self.unwind_advisor = UnwindAdvisor(
             proxy_driver=self.proxy_driver,
@@ -79,6 +91,69 @@ class HedgeModeMng:
             max_loss_ratio=self.protect_max_loss_ratio,
             get_balance=self.proxy_driver.get_balance,
         )
+
+        # Кэшфлоу основной позиции: при первом вызове proxy загружает историю.
+        # Делаем это здесь, при инициализации, чтобы в рабочем цикле
+        # загрузки уже не было.
+        self._init_cashflow()
+
+    # --- Кэшфлоу основной позиции (proxy.get_side_cashflow) -----------------
+
+    MISMATCH_STOP_RATIO = 0.05     # расхождение * цена >= 5% лимита -> остановка
+
+    def _request_cashflow(self) -> dict:
+        return self.proxy_driver.get_side_cashflow(
+            self.symbol, self.main_side, self.cashflow_since)
+
+    def _init_cashflow(self):
+        self.logger.info(
+            f"Загружаю историю основной позиции {self.symbol} {self.main_side} "
+            f"с {self.cashflow_since} (proxy)...")
+        start = time.time()
+        cf = self._request_cashflow()
+        status = cf.get("status")
+        if status != "ok":
+            raise RuntimeError(
+                f"Кэшфлоу основной позиции {self.symbol} {self.main_side} "
+                f"с {self.cashflow_since}: status={status}: {cf.get('message')}")
+        self._last_cashflow = cf
+        self.logger.info(
+            f"История загружена за {time.time() - start:.1f} с: "
+            f"объём {cf['qty']} (на бирже {cf['exchange_qty']}), "
+            f"cash {cf['cash']:+.4f} (сделки {cf['trades_cash']:+.4f}, "
+            f"комиссии {cf['fees']:+.4f}, funding {cf['funding']:+.4f})")
+
+    def _get_cashflow(self, price: float) -> dict:
+        """Суммы основной позиции для этого цикла.
+
+        ok       - свежие суммы;
+        mismatch - объём по исполнениям не совпал с биржей: если ошибка
+                   (|qty_diff| * цена) >= 5% лимита - исключение, иначе
+                   предупреждение и суммы, которые отдал proxy (последние
+                   правильные);
+        error    - исключение.
+        """
+        cf = self._request_cashflow()
+        status = cf.get("status")
+        if status == "ok":
+            self._last_cashflow = cf
+            return cf
+        if status == "mismatch":
+            error_usd = abs(cf.get("qty_diff", 0.0)) * price
+            limit = self.protect_check.loss_limit()
+            if error_usd >= self.MISMATCH_STOP_RATIO * limit:
+                raise RuntimeError(
+                    f"Кэшфлоу {self.symbol} {self.main_side}: большое расхождение "
+                    f"объёма ({cf.get('message')}), ошибка ~{error_usd:.2f}$ "
+                    f">= {self.MISMATCH_STOP_RATIO:.0%} лимита {limit:.2f}$")
+            self.logger.warning(
+                f"⚠️ Кэшфлоу {self.symbol} {self.main_side}: {cf.get('message')} "
+                f"(ошибка ~{error_usd:.2f}$ < {self.MISMATCH_STOP_RATIO:.0%} лимита), "
+                f"работаю на последних правильных суммах")
+            return cf
+        raise RuntimeError(
+            f"Кэшфлоу {self.symbol} {self.main_side}: status={status}: "
+            f"{cf.get('message')}")
 
     def _load_context(self) -> HedgeContext:
         # Получаем рабочую цену:
@@ -99,6 +174,14 @@ class HedgeModeMng:
             main_position,
         )
 
+        # Реальный результат основной позиции по кэшфлоу из proxy
+        bid, ask = float(ticker["bid"]), float(ticker["ask"])
+        close_price = ask if self.main_side == "Sell" else bid
+        cf = self._get_cashflow(close_price)
+        main_result = calc_main_result(
+            self.main_side, cf["cash"], cf["qty"], bid, ask)
+        main_breakeven = calc_breakeven(self.main_side, cf["cash"], cf["qty"])
+
         # Формируем HedgeContext
         ctx = HedgeContext(
             work_price=work_price,
@@ -108,6 +191,10 @@ class HedgeModeMng:
             hedge_position=hedge_position,
             main_position=main_position,
             main_unrealised_pnl=main_unrealised_pnl,
+            main_cash=cf["cash"],
+            main_cf_qty=cf["qty"],
+            main_result=main_result,
+            main_breakeven=main_breakeven,
             entries=self.state_store.stack_mng.data.entries,
             hedge_qty_ratio=self.hedge_qty_ratio,
             hedge_step_ratio=self.hedge_step_ratio,
@@ -132,10 +219,11 @@ class HedgeModeMng:
         self,
         ctx: HedgeContext,
     ):
-        # Схема A: основная позиция есть и не в плюсе.
+        # Схема A: основная позиция есть и в реальном убытке (по кэшфлоу,
+        # а не по картинке Bybit).
         # Иначе (основная в плюсе или её нет) - схема B (хвосты, как в
-        # пирамиде 2); пока не реализована, ничего не делаем.
-        if ctx.main_position.qty > 0 and ctx.main_unrealised_pnl <= 0:
+        # пирамиде 2).
+        if ctx.main_position.qty > 0 and ctx.main_result < 0:
             return self._check_scheme_a(ctx)
         return self._check_scheme_b(ctx)
 
@@ -145,7 +233,8 @@ class HedgeModeMng:
 
         cur_ratio, req_ratio = self.protect_check.get_ratios(
             main_qty=main_qty,
-            main_entry=ctx.main_position.entry_price,
+            main_cash=ctx.main_cash,
+            main_cf_qty=ctx.main_cf_qty,
             hedge_qty=hedge_qty,
             hedge_entry=ctx.hedge_position.entry_price,
             bid=ctx.bid,
@@ -194,7 +283,9 @@ class HedgeModeMng:
             ask=ctx.ask,
             protection_current=cur_ratio,
             protection_required=req_ratio,
-            pnl=ctx.main_unrealised_pnl,
+            pnl=ctx.main_result,
+            bybit_pnl=ctx.main_unrealised_pnl,
+            breakeven=ctx.main_breakeven,
             mode=mode,
             zone_low=decision.zone_low,
             zone_high=decision.zone_high,
@@ -239,7 +330,9 @@ class HedgeModeMng:
             ask=ctx.ask,
             protection_current=cur_ratio,
             protection_required=0.0,
-            pnl=ctx.main_unrealised_pnl,
+            pnl=ctx.main_result,
+            bybit_pnl=ctx.main_unrealised_pnl,
+            breakeven=ctx.main_breakeven,
             mode=mode,
             scheme="B",
             scheme_info=self._format_scheme_b(report),

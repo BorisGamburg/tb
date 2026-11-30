@@ -9,7 +9,7 @@ class HedgeStatus:
     ask: float
     protection_current: float
     protection_required: float
-    pnl: float
+    pnl: float                  # реальный результат основной позиции (кэшфлоу)
     mode: HedgeMode
     band: Band | None = None
     # Схема A: границы зоны нечувствительности по текущей защите
@@ -18,4 +18,6 @@ class HedgeStatus:
     zone_high: float | None = None
     unwind_wait: bool = False   # сворачивать пора, но безубытка нет
     scheme: str = "A"
-    scheme_info: str = ""   # схема B: L/P и объём к закрытию 
+    scheme_info: str = ""   # схема B: L/P и объём к закрытию
+    bybit_pnl: float | None = None     # результат основной по средней цене Bybit
+    breakeven: float | None = None     # реальная цена безубытка основной

@@ -1,3 +1,5 @@
+from datetime import date
+
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
 from action_processor.state.pct import Pct
@@ -24,6 +26,11 @@ class Hedge3Schema(BaseModel):
     # Лимит чистого убытка (основная + хедж) в % от депозита, например "10%".
     # Требуемая защита = чистый убыток / лимит (0..100%).
     protect_max_loss_pct: Pct
+
+    # Дата начала счёта основной позиции (YYYY-MM-DD, начало дня UTC).
+    # С неё proxy считает реальный денежный поток основной позиции
+    # (get_side_cashflow). На эту дату основная позиция должна быть нулевой.
+    main_cashflow_since: date
         
     # Start
     start_tf: AllowedTimeframes | None

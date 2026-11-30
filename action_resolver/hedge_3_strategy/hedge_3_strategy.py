@@ -255,6 +255,11 @@ class Hedge3Strategy(BaseStrategy):
         else:
             tail = f"ZONE: {zone}"
 
+        bybit_pnl = (f" (Bybit {status.bybit_pnl:+.4f})"
+                     if status.bybit_pnl is not None else "")
+        breakeven = (f"{status.breakeven:.6f}"
+                     if status.breakeven is not None else "—")
+
         build_indicator = ""
         if status.mode.name == "BUILD":
             dist_marker = "🟢" if build_distance_allowed else "🔴"
@@ -264,7 +269,8 @@ class Hedge3Strategy(BaseStrategy):
             f"BID/ASK: {status.bid:.6f} — {status.ask:.6f} | "
             f"PROTECTION: cur={status.protection_current:.3f} "
             f"req={status.protection_required:.3f} {protection_mark} | "
-            f"PNL: {status.pnl:+.6f} | "
+            f"PNL: {status.pnl:+.4f}{bybit_pnl} | "
+            f"BE: {breakeven} | "
             f"SCHEME: {status.scheme} | "
             f"MODE: {mode_text}"
             f"{build_indicator} | "
