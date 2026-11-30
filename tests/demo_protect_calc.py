@@ -55,8 +55,8 @@ loss_limit = max_loss_ratio * balance
 current_ratio = hedge_qty / main_qty
 
 print("ВХОД")
-print(f"  основная позиция:  сторона {main_side}, объём {main_qty}, цена входа {main_entry}")
-print(f"  хедж:              объём {hedge_qty}, средняя цена входа {hedge_entry}")
+print(f"  основная позиция:  сторона {main_side}, объём {main_qty} монет, цена входа {main_entry}")
+print(f"  хедж:              объём {hedge_qty} монет, средняя цена входа {hedge_entry}")
 print(f"  текущая цена:      bid {bid}, ask {ask}")
 print(f"  депозит:           {balance}, лимит {max_loss_ratio:.0%} = {loss_limit}")
 print()
