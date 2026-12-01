@@ -300,7 +300,6 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Recovery TF: {steps} | текущая: {data.recovery_tf.tf}\n"
             f"Open qty: {data.open_qty_pct}% of balance\n"
             f"Recovery step: {data.open_step_pct}%\n"
-            f"ATR period: {data.atr_period}\n"
             f"Step: {data.step_atr_mult} ATR\n"
             f"TP: {data.tp_atr_mult} ATR от якоря\n"
             f"Build trend TF: {data.build_trend_tf}\n"

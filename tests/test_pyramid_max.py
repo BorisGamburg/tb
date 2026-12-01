@@ -123,7 +123,7 @@ CONFIG = {
     "recovery_tf": {"index": 0, "steps": [{"tf": "15", "bb": 0.5},
                                           {"tf": "60", "bb": 0.5}]},
     "open_qty_pct": "1%", "open_step_pct": "1%",
-    "atr_period": 14, "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
+    "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
     "build_trend_tf": "5",
     "collapse_buffer_pct": "0.1%", "be_close_buffer_pct": "0.3%",
     "min_close_steps": 1.5, "min_pnl": 0.0, "max_stack_pct": "90%",

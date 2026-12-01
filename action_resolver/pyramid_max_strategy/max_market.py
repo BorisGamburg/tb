@@ -2,6 +2,10 @@
 from math import fsum, isfinite
 
 
+# Период ATR (в конфиг не выносится)
+ATR_PERIOD = 14
+
+
 def calc_break_even(levels, side: str, fee_taker: float) -> float | None:
     """BE набора уровней с комиссиями (та же формула, что
     StackMng.calculate_break_even_price, но для любых уровней)."""
@@ -93,7 +97,7 @@ class MaxMarket:
         response = self.app_ctx.proxy_driver.get_atr_ohlc(
             symbol=data.symbol,
             tf=tf,
-            length=data.atr_period,
+            length=ATR_PERIOD,
         )
         if not response or not response.get("atr"):
             raise RuntimeError(f"ATR response is empty | tf={tf}")

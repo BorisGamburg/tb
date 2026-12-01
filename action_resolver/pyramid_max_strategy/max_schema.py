@@ -29,7 +29,6 @@ class MaxSchema(BaseModel):
     open_step_pct: Pct
 
     # --- ATR (по ТФ последней открытой Base: stack_tf) ---
-    atr_period: int = Field(default=14, gt=0)
     # Шаг расширений = step_atr_mult * ATR
     step_atr_mult: float = Field(gt=0)
     # Линия TP = tp_anchor + tp_atr_mult * ATR (лонг)

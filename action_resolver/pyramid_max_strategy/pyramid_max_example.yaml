@@ -19,7 +19,6 @@ recovery_tf:
 open_qty_pct: 1.0%          # объём уровня, % баланса
 open_step_pct: 1.0%         # дистанция в RECOVERY (новая Base, REARM)
 
-atr_period: 14
 step_atr_mult: 2.0          # шаг расширений, ATR(stack_tf)
 tp_atr_mult: 10.0           # линия TP от якоря, ATR(stack_tf)
 
