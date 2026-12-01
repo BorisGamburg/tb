@@ -24,8 +24,8 @@ tp_atr_mult: 10.0           # линия TP от якоря, ATR(stack_tf)
 
 build_trend_tf: '5'         # ТФ фильтра цвета HA для расширений
 
-collapse_buffer_pct: 0.1%   # полоса сворачивания над BE пары (узкая)
-be_close_buffer_pct: 0.3%   # полоса закрытия над BE стека (шире)
+pair_close_band_pct: 0.1%   # полоса сворачивания над BE пары (узкая)
+stack_close_band_pct: 0.3%  # полоса закрытия над BE стека (шире)
 min_close_steps: 1.5        # мин. дистанция двух уровней для BE, в шагах
 min_pnl: 0.0
 

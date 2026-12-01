@@ -125,7 +125,7 @@ class PyramidMaxStrategy(BaseStrategy):
                 app_ctx=app_ctx,
                 trading_info=trading_info,
                 unwinder=self.unwinder,
-                be_close_buffer_pct=data.be_close_buffer_pct,
+                be_close_buffer_pct=data.stack_close_band_pct,
                 check_distance=self.distance.check,
             ),
             collapse=self.collapse,
@@ -303,8 +303,8 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Step: {data.step_atr_mult} ATR\n"
             f"TP: {data.tp_atr_mult} ATR от якоря\n"
             f"Build trend TF: {data.build_trend_tf}\n"
-            f"Collapse buffer: {data.collapse_buffer_pct}%\n"
-            f"BE close buffer: {data.be_close_buffer_pct}%\n"
+            f"Pair close band: {data.pair_close_band_pct}%\n"
+            f"Stack close band: {data.stack_close_band_pct}%\n"
             f"Min close steps: {data.min_close_steps}\n"
             f"Min pnl: {data.min_pnl}\n"
             f"Max stack: {data.max_stack_pct}% of balance\n"
@@ -331,9 +331,9 @@ class PyramidMaxStrategy(BaseStrategy):
                 f"задерживаться"
             )
 
-        if data.be_close_buffer_pct <= data.collapse_buffer_pct:
+        if data.stack_close_band_pct <= data.pair_close_band_pct:
             logger.warning(
-                f"⚠️ be_close_buffer_pct={data.be_close_buffer_pct}% не "
-                f"больше collapse_buffer_pct={data.collapse_buffer_pct}%: "
+                f"⚠️ stack_close_band_pct={data.stack_close_band_pct}% не "
+                f"больше pair_close_band_pct={data.pair_close_band_pct}%: "
                 f"по спецификации полоса стека шире полосы пары"
             )

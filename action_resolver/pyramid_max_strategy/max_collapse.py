@@ -1,7 +1,7 @@
 """Сворачивание верхней пары на откатах (лонг, шорт зеркально).
 
 - Пара: два самых верхних уровня. Base не участвует (нужно >= 3 уровней).
-- Запуск: bid <= BE пары (с комиссиями) * (1 + collapse_buffer_pct).
+- Запуск: bid <= BE пары (с комиссиями) * (1 + pair_close_band_pct).
   Выше порога пара не трогается: это колебание у вершины, а не откат.
 - Расчёт: прибыль нижнего уровня пары (донор, закрывается целиком) гасит
   убыток верхнего: целиком, если хватает, иначе частично (с учётом
@@ -61,7 +61,7 @@ class MaxCollapse:
         pair_be = calc_break_even(
             list(pair), data.side, self.trading_info.fee_taker
         )
-        buffer = data.collapse_buffer_pct / 100
+        buffer = data.pair_close_band_pct / 100
         if data.side == "Buy":
             return pair_be * (1 + buffer)
         return pair_be * (1 - buffer)

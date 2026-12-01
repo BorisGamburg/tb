@@ -39,9 +39,9 @@ class MaxSchema(BaseModel):
 
     # --- Закрытия ---
     # Полоса сворачивания над BE верхней пары (узкая)
-    collapse_buffer_pct: Pct
+    pair_close_band_pct: Pct
     # Полоса закрытия над BE стека (шире, чем у пары)
-    be_close_buffer_pct: Pct
+    stack_close_band_pct: Pct
     # Мин. дистанция двух уровней для закрытия по BE, в текущих шагах
     min_close_steps: float = Field(ge=0)
     # Мин. итог закрытия при сворачивании и компенсации, USDT

@@ -125,7 +125,7 @@ CONFIG = {
     "open_qty_pct": "1%", "open_step_pct": "1%",
     "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
     "build_trend_tf": "5",
-    "collapse_buffer_pct": "0.1%", "be_close_buffer_pct": "0.3%",
+    "pair_close_band_pct": "0.1%", "stack_close_band_pct": "0.3%",
     "min_close_steps": 1.5, "min_pnl": 0.0, "max_stack_pct": "90%",
     "sleep_interval": 1.0, "stack": {"entries": []},
 }
