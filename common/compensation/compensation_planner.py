@@ -54,11 +54,39 @@ class CompensationPlanner:
         price: float,
         min_pnl: float,
     ) -> CompensationPlan | None:
+        """План компенсации: донор - Base (самый нижний для Buy,
+        самый верхний для Sell)."""
         if side not in ("Buy", "Sell"):
             raise ValueError(f"Unsupported side: {side}")
 
         if len(levels) < 2:
             return None
+
+        base = self._get_base_level(levels, side)
+        return self.plan_with_donor(levels, base, side, price, min_pnl)
+
+    def plan_with_donor(
+        self,
+        levels,
+        donor,
+        side: str,
+        price: float,
+        min_pnl: float,
+    ) -> CompensationPlan | None:
+        """План компенсации с явно заданным донором.
+
+        Прибыль donor (закрывается целиком) гасит убыточные уровни из
+        levels, начиная с самых убыточных; последний - частично.
+        В плане донор лежит в поле base_level.
+        """
+        if side not in ("Buy", "Sell"):
+            raise ValueError(f"Unsupported side: {side}")
+
+        if len(levels) < 2:
+            return None
+
+        if not any(level is donor for level in levels):
+            raise ValueError("Donor must be one of levels")
 
         price = self._decimal(price)
         min_pnl = self._decimal(min_pnl)
@@ -68,7 +96,7 @@ class CompensationPlanner:
 
         self._validate_levels(levels)
 
-        base = self._get_base_level(levels, side)
+        base = donor
         base_pnl_per_coin = self._pnl_per_coin(base, side, price)
 
         if base_pnl_per_coin <= 0:

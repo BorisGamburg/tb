@@ -1,0 +1,42 @@
+symbol: ARIAUSDT
+side: Buy
+strategy: pyramid_max
+
+# Лесенка ТФ для Base. bb - фильтр положения цены в канале Боллинджера:
+# 0.5 - нижняя половина канала (лонг), 1 - фильтр выключен.
+recovery_tf:
+    index: 0
+    steps:
+        - tf: '15'
+          bb: 0.5
+        - tf: '60'
+          bb: 0.5
+        - tf: '240'
+          bb: 0.5
+        - tf: '720'
+          bb: 0.5
+
+open_qty_pct: 1.0%          # объём уровня, % баланса
+open_step_pct: 1.0%         # дистанция в RECOVERY (новая Base, REARM)
+
+atr_period: 14
+step_atr_mult: 2.0          # шаг расширений, ATR(stack_tf)
+tp_atr_mult: 10.0           # линия TP от якоря, ATR(stack_tf)
+
+build_trend_tf: '5'         # ТФ фильтра цвета HA для расширений
+
+collapse_buffer_pct: 0.1%   # полоса сворачивания над BE пары (узкая)
+be_close_buffer_pct: 0.3%   # полоса закрытия над BE стека (шире)
+min_close_steps: 1.5        # мин. дистанция двух уровней для BE, в шагах
+min_pnl: 0.0
+
+max_stack_pct: 30.0%        # авария: стек дороже этого % баланса
+
+sleep_interval: 5.0
+order_notifications_enabled: false
+
+# Состояние (пишет стратегия)
+stack_tf: null
+tp_anchor: null
+stack:
+    entries: []

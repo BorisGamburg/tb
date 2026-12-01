@@ -208,6 +208,34 @@ class StrategyFactory:
             return state_store, strategy, trading_info   
 
         # =========================================================
+        # --- СТРАТЕГИЯ: pyramid_max ---
+        # =========================================================
+        if strategy_name == "pyramid_max":
+            from action_resolver.pyramid_max_strategy.max_schema import MaxSchema
+            from action_resolver.pyramid_max_strategy.max_strategy import PyramidMaxStrategy
+
+            config_data = MaxSchema.model_validate(parsed_data)
+
+            trading_info = cls._load_trading_info(
+                symbol=config_data.symbol,
+                proxy_driver=app_ctx.proxy_driver,
+            )
+
+            state_store = State(
+                config_file=config_file,
+                config_data=config_data,
+                logger=app_ctx.logger,
+            )
+
+            strategy = PyramidMaxStrategy(
+                state_store=state_store,
+                app_ctx=app_ctx,
+                trading_info=trading_info,
+            )
+
+            return state_store, strategy, trading_info
+
+        # =========================================================
         # --- СТРАТЕГИЯ: recovery (сборщик мусора) ---
         # =========================================================
         if strategy_name == "recovery":

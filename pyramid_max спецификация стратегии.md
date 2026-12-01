@@ -129,14 +129,18 @@ pyramid\_max ждёт импульс после разворота и набир
 - Режим по истории уровней (`opened_at`).
 - Работа после закрытия без остановки бота.
 
-## План реализации
+## Реализация
 
-- [ ] Новая стратегия `pyramid_max`, схема конфига, поле состояния `stack_tf`.
-- [ ] Режимы через `PyramidModeResolver`.
-- [ ] EMPTY: base по HA breakout, запись `stack_tf`, сдвиг лесенки.
-- [ ] PROFIT: расширения по ask, сворачивание (обобщить `CompensationPlanner`), TP по ATR, разворот, `PyrBeClose` с `finished`.
-- [ ] RECOVERY: подключить `RecoveryMode` и `_recovery_wait`; запись `stack_tf` при новой base.
-- [ ] `max_stack_pct`.
-- [ ] Метод цены открытия в `market_service.py` (Buy: ask, Sell: bid), если ещё нет.
-- [ ] Зеркальный шорт.
-- [ ] Тесты.
+Код: `action_resolver/pyramid_max_strategy/`, пример конфига `pyramid_max_example.yaml` там же, тесты `tests/test_pyramid_max.py`.
+
+- [x] Схема `MaxSchema` (`strategy: pyramid_max`), состояние `stack_tf`, `tp_anchor`; регистрация в `StrategyFactory`.
+- [x] Режимы через `PyramidModeResolver`.
+- [x] Base (EMPTY и RECOVERY): `MaxBaseSignal` (пробой + смена цвета + `bb`) и `MaxBaseOpener` (пишет `stack_tf` и `tp_anchor`); `RecoveryMode` не менялся.
+- [x] PROFIT: TP, разворот, `PyrBeClose` (без изменений, дистанция двух уровней в шагах ATR), сворачивание (`CompensationPlanner.plan_with_donor`), расширения с фильтром цвета.
+- [x] `finished` после полного закрытия стека.
+- [x] `max_stack_pct`.
+- [x] Шорт зеркально.
+- [x] Тесты (лонг): Base и фильтры, расширения, сворачивание полное и частичное, TP, разворот, BE двух уровней, recovery-Base.
+- [ ] Прогон на бирже малым объёмом.
+
+Разворот — только пробой HA из pyramid\_2 (зеркально), без фильтров цвета и `bb`.
