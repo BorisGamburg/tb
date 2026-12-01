@@ -49,7 +49,7 @@ class MaxSchema(BaseModel):
 
     # --- Аварийная защита от ликвидации ---
     # Максимальная стоимость стека (qty * цена), % от баланса.
-    max_stack_pct: Pct
+    max_stack_pct_of_balance: Pct
 
     sleep_interval: float
 

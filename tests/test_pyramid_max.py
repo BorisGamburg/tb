@@ -126,7 +126,7 @@ CONFIG = {
     "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
     "build_trend_tf": "5",
     "pair_close_band_pct": "0.1%", "stack_close_band_pct": "0.3%",
-    "two_levels_close_min_steps": 1.5, "min_pnl": 0.0, "max_stack_pct": "90%",
+    "two_levels_close_min_steps": 1.5, "min_pnl": 0.0, "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "stack": {"entries": []},
 }
 

@@ -29,7 +29,7 @@ stack_close_band_pct: 0.3%  # полоса закрытия над BE стека
 two_levels_close_min_steps: 1.5        # мин. дистанция двух уровней для BE, в шагах
 min_pnl: 0.0
 
-max_stack_pct: 30.0%        # авария: стек дороже этого % баланса
+max_stack_pct_of_balance: 30.0%        # авария: стек дороже этого % баланса
 
 sleep_interval: 5.0
 order_notifications_enabled: false

@@ -200,7 +200,7 @@ class PyramidMaxStrategy(BaseStrategy):
         )
 
     def _check_stack_limit(self, current_price: float) -> None:
-        """Стоимость стека больше max_stack_pct от баланса -> исключение
+        """Стоимость стека больше max_stack_pct_of_balance от баланса -> исключение
         (как в pyramid_2): лог, Telegram, остановка бота."""
         data = self.state_store.data
         entries = data.stack.entries
@@ -212,11 +212,11 @@ class PyramidMaxStrategy(BaseStrategy):
         balance = self.app_ctx.proxy_driver.get_balance()
         stack_pct = stack_value / balance * 100 if balance > 0 else float("inf")
 
-        if stack_pct > data.max_stack_pct:
+        if stack_pct > data.max_stack_pct_of_balance:
             raise StackLimitExceededError(
                 f"АВАРИЯ: стек превысил лимит. "
                 f"{data.symbol} {data.side} | "
-                f"стек {stack_pct:.1f}% > лимит {data.max_stack_pct}% "
+                f"стек {stack_pct:.1f}% > лимит {data.max_stack_pct_of_balance}% "
                 f"от баланса | уровней: {len(entries)}, qty: {stack_qty}, "
                 f"стоимость: {stack_value:.2f} USDT, баланс: {balance:.2f} "
                 f"USDT, цена: {current_price}. Бот остановлен. Лимитные "
@@ -307,7 +307,7 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Stack close band: {data.stack_close_band_pct}%\n"
             f"Min close steps: {data.two_levels_close_min_steps}\n"
             f"Min pnl: {data.min_pnl}\n"
-            f"Max stack: {data.max_stack_pct}% of balance\n"
+            f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
             f"Stack TF: {data.stack_tf} | TP anchor: {data.tp_anchor}\n"
             f"Sleep interval: {data.sleep_interval}\n"
         )
