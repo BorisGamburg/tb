@@ -368,11 +368,12 @@ def test_planner_plan_unchanged_uses_base_as_donor():
     assert plan.reductions[0].qty == pytest.approx(0.3)
 
 
-def test_planner_with_donor():
+def test_planner_pair_uses_lower_level_as_donor():
+    """Сворачивание передаёт планировщику только пару: донор - нижний."""
     planner = CompensationPlanner(qty_step=0.1, min_qty=0.1, fee_taker=0.0)
     donor, top = lv(110), lv(120)
-    plan = planner.plan_with_donor([donor, top], donor, "Buy", 115.0, 0.0)
+    plan = planner.plan([top, donor], "Buy", 115.0, 0.0)
     assert plan.base_level is donor
     assert plan.reductions[0].qty == pytest.approx(1.0)
-    plan = planner.plan_with_donor([donor, top], donor, "Buy", 112.0, 0.0)
+    plan = planner.plan([top, donor], "Buy", 112.0, 0.0)
     assert plan.reductions[0].qty == pytest.approx(0.2)

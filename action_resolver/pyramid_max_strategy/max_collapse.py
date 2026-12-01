@@ -5,8 +5,9 @@
   Выше порога пара не трогается: это колебание у вершины, а не откат.
 - Расчёт: прибыль нижнего уровня пары (донор, закрывается целиком) гасит
   убыток верхнего: целиком, если хватает, иначе частично (с учётом
-  комиссий, qty_step, min_qty, min_pnl). Это CompensationPlanner с
-  явно заданным донором.
+  комиссий, qty_step, min_qty, min_pnl). Это CompensationPlanner.plan()
+  из общего кода без изменений: ему передаются только два уровня пары, и
+  его «Base» (Buy: нижний, Sell: верхний из двух) и есть донор.
 - Один лимитный ордер на всю пару, списание по факту (FillApplier).
 """
 from action_processor.action import Action, ActionCommand
@@ -88,13 +89,17 @@ class MaxCollapse:
             return None
 
         donor, top = self.get_pair()
-        plan = self.planner.plan_with_donor(
+        plan = self.planner.plan(
             levels=[donor, top],
-            donor=donor,
             side=data.side,
             price=close_price,
             min_pnl=float(data.min_pnl),
         )
+        if plan is not None and plan.base_level is not donor:
+            raise RuntimeError(
+                f"COLLAPSE: planner chose wrong donor "
+                f"{plan.base_level.price} instead of {donor.price}"
+            )
         if plan is None:
             return ResolveResult(
                 False,
