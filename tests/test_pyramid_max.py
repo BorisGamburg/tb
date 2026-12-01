@@ -126,7 +126,7 @@ CONFIG = {
     "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
     "build_trend_tf": "5",
     "pair_close_band_pct": "0.1%", "stack_close_band_pct": "0.3%",
-    "min_close_steps": 1.5, "min_pnl": 0.0, "max_stack_pct": "90%",
+    "two_levels_close_min_steps": 1.5, "min_pnl": 0.0, "max_stack_pct": "90%",
     "sleep_interval": 1.0, "stack": {"entries": []},
 }
 
@@ -306,7 +306,7 @@ def test_reversal_closes_above_be(bot):
     assert bot.strategy.finished
 
 
-def test_be_close_two_levels_respects_min_close_steps(bot):
+def test_be_close_two_levels_respects_two_levels_close_min_steps(bot):
     start_stack(bot)
     bot.proxy.set_price(102.6)
     bot.strategy.resolve()               # 100.51 / 102.61 = 1.05 шага
@@ -318,7 +318,7 @@ def test_be_close_two_levels_respects_min_close_steps(bot):
     assert "WAITING FOR DISTANCE" in res.status
     assert len(bot.data.stack.entries) == 2
 
-    bot.data.min_close_steps = 1.0
+    bot.data.two_levels_close_min_steps = 1.0
     bot.strategy.resolve()
     assert bot.data.stack.entries == []
     assert bot.strategy.finished

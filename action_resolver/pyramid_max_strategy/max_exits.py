@@ -127,7 +127,7 @@ class MaxReversal:
 
 class MaxTwoLevelDistance:
     """Стек из двух уровней закрывается по BE, только если дистанция между
-    ними не меньше min_close_steps текущих шагов (step_atr_mult * ATR)."""
+    ними не меньше two_levels_close_min_steps текущих шагов (step_atr_mult * ATR)."""
 
     def __init__(self, state_store, market):
         self.state_store = state_store
@@ -139,7 +139,7 @@ class MaxTwoLevelDistance:
         if len(entries) != 2:
             return None
 
-        min_steps = float(self.state_store.data.min_close_steps)
+        min_steps = float(self.state_store.data.two_levels_close_min_steps)
         distance = abs(entries[0].price - entries[1].price)
         steps = distance / self.market.get_step()
         if steps >= min_steps:

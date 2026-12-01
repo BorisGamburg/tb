@@ -305,7 +305,7 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Build trend TF: {data.build_trend_tf}\n"
             f"Pair close band: {data.pair_close_band_pct}%\n"
             f"Stack close band: {data.stack_close_band_pct}%\n"
-            f"Min close steps: {data.min_close_steps}\n"
+            f"Min close steps: {data.two_levels_close_min_steps}\n"
             f"Min pnl: {data.min_pnl}\n"
             f"Max stack: {data.max_stack_pct}% of balance\n"
             f"Stack TF: {data.stack_tf} | TP anchor: {data.tp_anchor}\n"
@@ -316,9 +316,9 @@ class PyramidMaxStrategy(BaseStrategy):
         data = self.state_store.data
         logger = self.app_ctx.logger
 
-        if data.min_close_steps <= 1:
+        if data.two_levels_close_min_steps <= 1:
             logger.warning(
-                f"⚠️ min_close_steps={data.min_close_steps} <= 1: два "
+                f"⚠️ two_levels_close_min_steps={data.two_levels_close_min_steps} <= 1: два "
                 f"уровня на обычном шаге будут закрываться по BE, и стек "
                 f"может закрыться сразу после открытия второго уровня"
             )

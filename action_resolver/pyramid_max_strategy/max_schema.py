@@ -43,7 +43,7 @@ class MaxSchema(BaseModel):
     # Полоса закрытия над BE стека (шире, чем у пары)
     stack_close_band_pct: Pct
     # Мин. дистанция двух уровней для закрытия по BE, в текущих шагах
-    min_close_steps: float = Field(ge=0)
+    two_levels_close_min_steps: float = Field(ge=0)
     # Мин. итог закрытия при сворачивании и компенсации, USDT
     min_pnl: float = 0.0
 
