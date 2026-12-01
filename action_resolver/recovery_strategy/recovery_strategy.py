@@ -3,8 +3,8 @@ from action_processor.bootstrap import AppContext
 from action_processor.execution.limit_order_result import LimitOrderStatus
 from action_processor.state.state import State
 from action_resolver.base_strategy import BaseStrategy
-from action_resolver.pyramid_2_strategy.pyr_ha_breakout_signal import (
-    HAReversalSignal,
+from action_resolver.recovery_strategy.recovery_bb_signal import (
+    RecoveryBbSignal,
 )
 from action_resolver.pyramid_2_strategy.pyr_qty_calculator import (
     PyrQtyCalculator,
@@ -68,9 +68,12 @@ class RecoveryStrategy(BaseStrategy):
             state_store=state_store,
             app_ctx=app_ctx,
             action_service=self.action_service,
-            ha_signal=HAReversalSignal(
+            # Пробой HA + фильтр Боллинджера (bb текущей ступени лесенки)
+            ha_signal=RecoveryBbSignal(
                 proxy_driver=app_ctx.proxy_driver,
                 symbol=data.symbol,
+                tf_set=data.recovery_tf,
+                logger=app_ctx.logger,
             ),
             tf_set=data.recovery_tf,
         )
@@ -211,7 +214,7 @@ class RecoveryStrategy(BaseStrategy):
             f"Symbol: {data.symbol}\n"
             f"Side: {data.side}\n"
             f"Strategy: {data.strategy}\n"
-            f"Recovery TF: {data.recovery_tf.tf}\n"
+            f"Recovery TF: {data.recovery_tf.tf} (bb={data.recovery_tf.bb:g})\n"
             f"Open step: {data.open_step_pct}%\n"
             f"Open qty: {data.open_qty_pct}%\n"
             f"Min pnl: {data.min_pnl}\n"
