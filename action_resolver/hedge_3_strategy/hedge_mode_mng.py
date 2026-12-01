@@ -33,6 +33,7 @@ from action_resolver.hedge_3_strategy.position_info import (
     PositionInfo,
 )
 from action_processor.bootstrap import AppContext
+from common.ha_trend_checker import HATrendChecker
 from common.unwind.unwind_advisor import UnwindAdvisor, UnwindConfig
 
 
@@ -81,6 +82,20 @@ class HedgeModeMng:
         self.prev_work_price: float | None = None
         self._last_cashflow: dict | None = None    # последние суммы со status ok
 
+        # Фильтр тренда на достройку: цвет текущей HA-свечи
+        self.build_trend_tf = state_store.data.build_trend_tf
+        self.build_trend_color = "green" if self.hedge_side == "Buy" else "red"
+        self.ha_trend = HATrendChecker(
+            proxy_driver=self.proxy_driver,
+            symbol=self.symbol,
+            side=self.hedge_side,
+        )
+        if int(self.build_trend_tf) > self.TREND_TF_WARN_ABOVE:
+            self.logger.warning(
+                f"⚠️ build_trend_tf={self.build_trend_tf}: на таймфреймах больше "
+                f"{self.TREND_TF_WARN_ABOVE} минут HA-свеча может долго оставаться "
+                f"«не того» цвета, и достройка хеджа будет сильно задерживаться")
+
         self.unwind_advisor = UnwindAdvisor(
             proxy_driver=self.proxy_driver,
             trading_info=trading_info,
@@ -100,6 +115,7 @@ class HedgeModeMng:
     # --- Кэшфлоу основной позиции (proxy.get_side_cashflow) -----------------
 
     MISMATCH_STOP_RATIO = 0.05     # расхождение * цена >= 5% лимита -> остановка
+    TREND_TF_WARN_ABOVE = 15       # минут: старше - предупреждение при запуске
 
     def _request_cashflow(self) -> dict:
         return self.proxy_driver.get_side_cashflow(
@@ -251,6 +267,8 @@ class HedgeModeMng:
         decision = decide(main_qty, hedge_qty, req_ratio, step_qty)
 
         unwind_wait = False
+        trend_blocked = False
+        trend_color = None
         if decision.action == RegAction.BUILD:
             mode = HedgeMode.BUILD
             result = check_build(
@@ -263,6 +281,18 @@ class HedgeModeMng:
                 hedge_side=self.hedge_side,
                 trading_info=self.trading_info,
             )
+            # Фильтр тренда: цвет свечи спрашиваем, только если уровень
+            # действительно можно поставить (дистанция и объём в порядке).
+            if result.allowed:
+                trend_color = self.ha_trend.get_color(self.build_trend_tf)
+                if trend_color != self.build_trend_color:
+                    trend_blocked = True
+                    result = BuildResult(
+                        allowed=False,
+                        side=result.side,
+                        qty=result.qty,
+                        distance_allowed=result.distance_allowed,
+                    )
         elif decision.action == RegAction.UNWIND:
             mode = HedgeMode.UNWIND
             result = find_unwind_qty(
@@ -290,6 +320,8 @@ class HedgeModeMng:
             zone_low=decision.zone_low,
             zone_high=decision.zone_high,
             unwind_wait=unwind_wait,
+            trend_blocked=trend_blocked,
+            trend_color=trend_color,
             scheme="A",
         )
         return result, status

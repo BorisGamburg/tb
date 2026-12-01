@@ -33,6 +33,10 @@ class HATrendChecker:
 
         return color
     
+    def get_color(self, tf: str) -> str:
+        """Цвет текущей (живой) HA-свечи: green | red | doji."""
+        return self._get_cur_ha_color(tf)
+
     def is_active(self, tf: str) -> bool:
         color = self._get_cur_ha_color(tf)
 

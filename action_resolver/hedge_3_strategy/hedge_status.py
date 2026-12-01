@@ -21,3 +21,5 @@ class HedgeStatus:
     scheme_info: str = ""   # схема B: L/P и объём к закрытию
     bybit_pnl: float | None = None     # результат основной по средней цене Bybit
     breakeven: float | None = None     # реальная цена безубытка основной
+    trend_blocked: bool = False        # достройка ждёт тренда (HA-свеча не того цвета)
+    trend_color: str | None = None     # цвет HA-свечи фильтра: green | red | doji

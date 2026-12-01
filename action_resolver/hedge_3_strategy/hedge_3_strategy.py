@@ -244,6 +244,10 @@ class Hedge3Strategy(BaseStrategy):
         mode_text = status.mode.name
         if status.mode.name == "UNWIND" and status.unwind_wait:
             mode_text = "UNWIND (WAIT)"
+        if status.mode.name == "BUILD" and status.trend_blocked:
+            color_mark = {"green": "🟢", "red": "🔴"}.get(status.trend_color, "⚪")
+            mode_text = (f"BUILD ⏸ TREND {color_mark} "
+                         f"{self.state_store.data.build_trend_tf}")
 
         if status.zone_low is not None and status.zone_high is not None:
             zone = f"{status.zone_low:.3f} — {status.zone_high:.3f}"
