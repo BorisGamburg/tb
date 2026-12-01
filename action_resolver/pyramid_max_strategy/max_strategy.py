@@ -190,9 +190,6 @@ class PyramidMaxStrategy(BaseStrategy):
         # останавливается (ActionProcessor.run проверяет finished).
         if had_levels and not data.stack.entries:
             self.finished = True
-            data.stack_tf = None
-            data.tp_anchor = None
-            self.state_store.save()
             self.app_ctx.logger.info(
                 f"[FINISHED] стек закрыт полностью | {result.status}"
             )

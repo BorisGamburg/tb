@@ -286,7 +286,6 @@ def test_take_profit_closes_all_and_finishes(bot):
     assert "TP CLOSE: FILLED" in res.status
     assert bot.data.stack.entries == []
     assert bot.strategy.finished
-    assert bot.data.stack_tf is None and bot.data.tp_anchor is None
 
 
 def test_reversal_closes_above_be(bot):
