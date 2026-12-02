@@ -1,8 +1,9 @@
 """pyramid_max: пирамида на импульсе. Спецификация: «pyramid_max
 спецификация стратегии.md» в корне репозитория.
 
-Один запуск = одна пирамида: после полного закрытия стека (TP, разворот,
-BE) стратегия ставит finished, и бот штатно завершается.
+После полного закрытия стека (TP, разворот, BE) бот не останавливается:
+лесенка сбрасывается на первую ступень, stack_tf и tp_anchor обнуляются,
+и стратегия ждёт следующую Base (новый цикл).
 """
 from action_resolver.base_strategy import BaseStrategy
 from action_processor.action_service import ActionService
@@ -185,17 +186,28 @@ class PyramidMaxStrategy(BaseStrategy):
         else:
             raise ValueError(f"Unsupported Pyramid mode: {mode}")
 
-        # Стек был и полностью закрыт -> пирамида завершена, бот штатно
-        # останавливается (ActionProcessor.run проверяет finished).
+        # Стек был и полностью закрыт -> цикл завершён, начинаем новый
         if had_levels and not data.stack.entries:
-            self.finished = True
-            self.app_ctx.logger.info(
-                f"[FINISHED] стек закрыт полностью | {result.status}"
-            )
+            self._start_new_cycle(result.status)
 
         return ResolveResult(
             executed=result.executed,
             status=self._build_status_line(mode, current_price, result.status),
+        )
+
+    def _start_new_cycle(self, close_status: str) -> None:
+        """Полное закрытие стека: лесенка на первую ступень, состояние
+        прошлой пирамиды обнуляется, дальше EMPTY ждёт новую Base."""
+        data = self.state_store.data
+
+        data.reset_tf()
+        data.stack_tf = None
+        data.tp_anchor = None
+        self.state_store.save()
+
+        self.app_ctx.logger.info(
+            f"[CYCLE DONE] стек закрыт полностью | {close_status} | "
+            f"лесенка -> {data.recovery_tf.tf}, жду новую Base"
         )
 
     def _check_stack_limit(self, current_price: float) -> None:

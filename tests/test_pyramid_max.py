@@ -261,7 +261,16 @@ def test_collapse_partial_on_gap(bot):
     assert 0 < levels[2].qty < 0.9                 # остаток верхнего
 
 
-def test_take_profit_closes_all_and_finishes(bot):
+def assert_new_cycle(bot):
+    """После полного закрытия: бот не останавливается, лесенка на первой
+    ступени, состояние прошлой пирамиды обнулено."""
+    assert not bot.strategy.finished
+    assert bot.data.recovery_tf.tf == "15"
+    assert bot.data.stack_tf is None
+    assert bot.data.tp_anchor is None
+
+
+def test_take_profit_closes_all_and_starts_new_cycle(bot):
     start_stack(bot)
     bot.proxy.set_price(102.6)
     bot.strategy.resolve()
@@ -273,7 +282,14 @@ def test_take_profit_closes_all_and_finishes(bot):
 
     assert "TP CLOSE: FILLED" in res.status
     assert bot.data.stack.entries == []
-    assert bot.strategy.finished
+    assert_new_cycle(bot)
+
+    # Новый цикл: Base снова открывается на первой ступени
+    bot.proxy.set_price(100.5)
+    bot.proxy.ha["15"] = BUY_SIGNAL
+    bot.strategy.resolve()
+    assert prices(bot) == [100.51]
+    assert bot.data.stack_tf == "15"
 
 
 def test_reversal_closes_above_be(bot):
@@ -290,7 +306,7 @@ def test_reversal_closes_above_be(bot):
     res = bot.strategy.resolve()
 
     assert "REVERSAL CLOSE: FILLED" in res.status
-    assert bot.strategy.finished
+    assert_new_cycle(bot)
 
 
 def test_be_close_two_levels_respects_two_levels_close_min_steps(bot):
@@ -307,7 +323,7 @@ def test_be_close_two_levels_respects_two_levels_close_min_steps(bot):
     bot.data.two_levels_close_min_steps = 1.0
     bot.strategy.resolve()
     assert bot.data.stack.entries == []
-    assert bot.strategy.finished
+    assert_new_cycle(bot)
 
 
 def test_single_base_below_be_goes_to_recovery(bot):
