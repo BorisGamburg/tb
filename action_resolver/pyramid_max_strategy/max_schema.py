@@ -25,7 +25,7 @@ class MaxSchema(BaseModel):
 
     # Объём уровня, % баланса
     open_qty_pct: Pct
-    # Дистанция (доля от цены) в RECOVERY: новая Base, REARM
+    # Дистанция (доля от цены) в RECOVERY: новая Base ниже всех уровней
     open_step_pct: Pct
 
     # --- ATR (по ТФ последней открытой Base: stack_tf) ---
@@ -33,16 +33,6 @@ class MaxSchema(BaseModel):
     step_atr_mult: float = Field(gt=0)
     # Линия TP = tp_anchor + tp_atr_mult * ATR (лонг)
     tp_atr_mult: float = Field(gt=0)
-
-    # --- Закрытия ---
-    # Полоса сворачивания над BE верхней пары (узкая)
-    pair_close_band_pct: Pct
-    # Полоса закрытия над BE стека (шире, чем у пары)
-    stack_close_band_pct: Pct
-    # Мин. дистанция двух уровней для закрытия по BE, в текущих шагах
-    two_levels_close_min_steps: float = Field(ge=0)
-    # Мин. итог закрытия при сворачивании и компенсации, USDT
-    min_pnl: float = 0.0
 
     # --- Аварийная защита от ликвидации ---
     # Максимальная стоимость стека (qty * цена), % от баланса.
@@ -63,6 +53,5 @@ class MaxSchema(BaseModel):
     stack: StackData
 
     def reset_tf(self) -> bool:
-        """Лесенка на первую ступень (вызывается PyrBeClose после полного
-        закрытия). Бот после этого всё равно завершается."""
+        """Лесенка на первую ступень (после закрытия по TP или развороту)."""
         return self.recovery_tf.reset()

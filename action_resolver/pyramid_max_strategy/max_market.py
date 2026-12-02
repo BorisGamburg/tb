@@ -42,20 +42,32 @@ def calc_break_even(levels, side: str, fee_taker: float) -> float | None:
     return fsum(weighted) / (total_qty * (1.0 + fee_taker))
 
 
-def get_base_level(entries, side: str):
-    """Base: самый нижний уровень для Buy, самый верхний для Sell."""
+def is_level_in_profit(level, side: str, price: float, fee_taker: float) -> bool:
+    """Закрытие уровня по price даёт плюс с учётом комиссий открытия и
+    закрытия (цена выше BE уровня для Buy, ниже - для Sell)."""
+    be = calc_break_even([level], side, fee_taker)
     if side == "Buy":
-        return min(entries, key=lambda level: level.price)
-    return max(entries, key=lambda level: level.price)
+        return price > be
+    return price < be
 
 
-def get_top_levels(entries, side: str, count: int):
-    """count крайних уровней со стороны прибыли (Buy: самые верхние),
-    от крайнего внутрь."""
-    reverse = side == "Buy"
-    return sorted(entries, key=lambda level: level.price, reverse=reverse)[
-        :count
+def get_profitable_levels(entries, side: str, price: float, fee_taker: float):
+    """Уровни, которые сейчас в плюсе. Только с ними работают TP и
+    разворот; остальные уровни стратегия не трогает."""
+    return [
+        level for level in entries
+        if is_level_in_profit(level, side, price, fee_taker)
     ]
+
+
+def get_nearest_level_behind(entries, side: str, price: float):
+    """Ближайший уровень со стороны прибыли (Buy: самый верхний уровень
+    не выше цены). None - таких нет."""
+    if side == "Buy":
+        behind = [level for level in entries if level.price <= price]
+        return max(behind, key=lambda level: level.price, default=None)
+    behind = [level for level in entries if level.price >= price]
+    return min(behind, key=lambda level: level.price, default=None)
 
 
 class MaxMarket:

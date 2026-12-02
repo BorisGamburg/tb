@@ -20,14 +20,10 @@ from action_processor.execution.execution_result import ExecutionResult  # noqa:
 from action_processor.execution.limit_order_result import LimitOrderStatus  # noqa: E402
 from action_processor.state.stack_schema import StackElem  # noqa: E402
 from action_processor.state.state import State  # noqa: E402
-from common.compensation.compensation_planner import CompensationPlanner  # noqa: E402
 from common.market_service import MarketService  # noqa: E402
 from common.trading_info import TradingInfo  # noqa: E402
 from action_resolver.pyramid_max_strategy import max_strategy  # noqa: E402
 from action_resolver.pyramid_max_strategy.max_schema import MaxSchema  # noqa: E402
-from action_resolver.pyramid_2_strategy.pyramid_mode_resolver import (  # noqa: E402
-    PyramidModeResolver,
-)
 
 FEE = 0.00055
 ATR = 1.0  # шаг = 2 ATR = 2.0
@@ -121,8 +117,7 @@ CONFIG = {
                                           {"tf": "60", "bb": 0.5}]},
     "open_qty_pct": "1%", "open_step_pct": "1%",
     "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
-    "pair_close_band_pct": "0.1%", "stack_close_band_pct": "0.3%",
-    "two_levels_close_min_steps": 1.5, "min_pnl": 0.0, "max_stack_pct_of_balance": "90%",
+    "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "stack": {"entries": []},
 }
 
@@ -220,50 +215,25 @@ def test_extension_by_atr_step(bot):
     assert prices(bot) == [100.51, 102.61]
 
 
-def test_collapse_full_pair_then_reopen_by_price(bot):
-    start_stack(bot)
-    for p in (102.6, 104.7, 106.8):
-        bot.proxy.set_price(p)
-        bot.strategy.resolve()
-    assert len(bot.data.stack.entries) == 4   # 100.51 102.61 104.71 106.81
+def test_extension_skipped_near_old_level(bot):
+    """Висящий старый уровень ближе шага - расширение не ставится."""
+    start_stack(bot)                       # base 100.51
+    add_level(bot, 103.0)                  # старый уровень в минусе
 
-    # Колебание у вершины выше полосы пары: ничего
-    bot.proxy.set_price(106.5)
-    bot.strategy.resolve()
-    assert len(bot.data.stack.entries) == 4
-
-    # Откат в полосу пары: BE с комиссиями ~105.88, верх полосы ~105.98
-    bot.proxy.set_price(105.95)
+    bot.proxy.set_price(102.6)             # цель 102.51 пройдена, но 103.0 рядом
     res = bot.strategy.resolve()
-    assert "COLLAPSE: FULL" in res.status
-    assert prices(bot) == [100.51, 102.61]
+    assert "TOO CLOSE TO LEVEL 103.0" in res.status
+    assert prices(bot) == [100.51, 103.0]
 
-    # Фильтра цвета нет: цена выше 102.61 + шаг -> уровень открывается снова
+    # Цена ушла выше старого уровня на шаг: расширение от него
+    bot.proxy.set_price(105.1)
     bot.strategy.resolve()
-    assert len(bot.data.stack.entries) == 3
-
-
-def test_collapse_partial_on_gap(bot):
-    start_stack(bot)
-    for p in (102.6, 104.7, 106.8):
-        bot.proxy.set_price(p)
-        bot.strategy.resolve()
-    # 100.51, 102.61, 104.71, 106.81. Пара 104.71/106.81, BE ~105.88.
-    # Гэп до 105.5: донор +0.79, верхний -1.31 -> частично.
-    # BE стека ~103.7 далеко: закрытия по BE нет.
-    bot.proxy.set_price(105.5)
-    res = bot.strategy.resolve()
-
-    assert "COLLAPSE: PARTIAL" in res.status
-    levels = sorted(bot.data.stack.entries, key=lambda lv: lv.price)
-    assert [lv.price for lv in levels] == [100.51, 102.61, 106.81]
-    assert levels[0].qty == levels[1].qty == 0.9   # Base и 2-й не тронуты
-    assert 0 < levels[2].qty < 0.9                 # остаток верхнего
+    assert prices(bot) == [100.51, 103.0, 105.11]
 
 
 def assert_new_cycle(bot):
-    """После полного закрытия: бот не останавливается, лесенка на первой
-    ступени, состояние прошлой пирамиды обнулено."""
+    """После закрытия по TP/развороту: бот не останавливается, лесенка на
+    первой ступени, состояние прошлой пирамиды обнулено."""
     assert not bot.strategy.finished
     assert bot.data.recovery_tf.tf == "15"
     assert bot.data.stack_tf is None
@@ -292,52 +262,86 @@ def test_take_profit_closes_all_and_starts_new_cycle(bot):
     assert bot.data.stack_tf == "15"
 
 
-def test_reversal_closes_above_be(bot):
+def test_take_profit_closes_only_profitable_levels(bot):
+    """Старый уровень выше цены в минусе - остаётся в стеке."""
+    start_stack(bot)
+    add_level(bot, 110.0)                  # старый висящий уровень
+    bot.proxy.set_price(102.6)
+    bot.strategy.resolve()                 # расширение 102.61
+    assert prices(bot) == [100.51, 102.61, 110.0]
+
+    bot.proxy.set_price(107.6)             # TP 107.5
+    res = bot.strategy.resolve()
+
+    assert "TP CLOSE: FILLED" in res.status
+    assert prices(bot) == [110.0]
+    assert_new_cycle(bot)
+
+
+REVERSAL_DOWN = {
+    "prev2": ha("green", 101.0, 103.0),
+    "prev1": ha("green", 102.8, 103.5),
+    "curr": ha("red", 102.0, 103.0),
+}
+
+
+def test_reversal_closes_profitable(bot):
     start_stack(bot)
     bot.proxy.set_price(102.6)
     bot.strategy.resolve()
     bot.proxy.set_price(102.7)
-    # Пробой вниз на stack_tf=15: HA_low prev1 выше prev2, цена ниже
+    bot.proxy.ha["15"] = REVERSAL_DOWN     # пробой вниз на stack_tf=15
+    res = bot.strategy.resolve()
+
+    # 100.51 в плюсе - закрыт; 102.61 с комиссиями ещё в минусе - висит
+    assert "REVERSAL CLOSE: FILLED" in res.status
+    assert prices(bot) == [102.61]
+    assert_new_cycle(bot)
+
+
+def test_reversal_ignores_stack_be(bot):
+    """BE всего стека выше цены из-за старого уровня, но разворот всё равно
+    забирает уровни в плюсе."""
+    start_stack(bot)                       # base 100.51
+    add_level(bot, 106.0)                  # старый уровень, BE стека ~103.4
+    bot.proxy.set_price(102.0)
     bot.proxy.ha["15"] = {
         "prev2": ha("green", 101.0, 103.0),
-        "prev1": ha("green", 102.8, 103.5),
-        "curr": ha("red", 102.0, 103.0),
+        "prev1": ha("green", 102.5, 103.5),
+        "curr": ha("red", 101.5, 102.5),
     }
     res = bot.strategy.resolve()
 
     assert "REVERSAL CLOSE: FILLED" in res.status
+    assert prices(bot) == [106.0]
     assert_new_cycle(bot)
 
 
-def test_be_close_two_levels_respects_two_levels_close_min_steps(bot):
+def test_no_be_close_and_no_collapse(bot):
+    """Откат к BE стека и к BE верхней пары ничего не закрывает."""
     start_stack(bot)
-    bot.proxy.set_price(102.6)
-    bot.strategy.resolve()               # 100.51 / 102.61 = 1.05 шага
+    for p in (102.6, 104.7, 106.8):
+        bot.proxy.set_price(p)
+        bot.strategy.resolve()
+    assert len(bot.data.stack.entries) == 4
 
-    be = bot.state.stack_mng.calculate_break_even_price("Buy", FEE)
-    bot.proxy.set_price(be * 1.001 + 0.01)   # bid в полосе 0.3 % над BE
-    res = bot.strategy.resolve()
-    assert "WAITING FOR DISTANCE" in res.status
-    assert len(bot.data.stack.entries) == 2
-
-    bot.data.two_levels_close_min_steps = 1.0
-    bot.strategy.resolve()
-    assert bot.data.stack.entries == []
-    assert_new_cycle(bot)
+    for p in (105.9, 105.5, 104.0):
+        bot.proxy.set_price(p)
+        bot.strategy.resolve()
+    assert len(bot.data.stack.entries) == 4
 
 
-def test_single_base_below_be_goes_to_recovery(bot):
+def test_nothing_in_profit_is_recovery(bot):
     start_stack(bot)
     bot.proxy.set_price(99.0)
-    bot.strategy.resolve()
-    mode = PyramidModeResolver.resolve(
-        "Buy", bot.proxy.bid, bot.state.stack_mng, FEE)
-    assert mode == PyramidModeResolver.RECOVERY_MODE
+    res = bot.strategy.resolve()
+    assert bot.strategy._resolve_mode(bot.proxy.bid) == max_strategy.RECOVERY_MODE
+    assert "RECOVERY" in res.status
     assert len(bot.data.stack.entries) == 1
     assert not bot.strategy.finished
 
 
-def test_recovery_new_base_rewrites_tf_and_anchor(bot):
+def test_recovery_new_base_rewrites_tf_and_anchor_without_compensation(bot):
     start_stack(bot)                       # base 100.51 на 15, лесенка -> 60
     bot.proxy.set_price(97.0)
     bot.proxy.ha["60"] = {
@@ -352,29 +356,18 @@ def test_recovery_new_base_rewrites_tf_and_anchor(bot):
     assert bot.data.stack_tf == "60"
     assert bot.data.tp_anchor == 95.5
 
+    # Новая Base в плюсе: компенсации нет, старая Base висит
+    bot.proxy.ha["60"] = {                 # ни входа, ни разворота
+        "prev2": ha("green", 90.0, 101.0),
+        "prev1": ha("green", 89.0, 100.0),
+        "curr": ha("green", 95.0, 99.0),
+    }
+    bot.proxy.set_price(98.8)
+    bot.strategy.resolve()
+    assert prices(bot) == [97.01, 100.51]
 
-# ---------------------------------------------------------------- planner
-
-
-def lv(price, qty=1.0):
-    return NS(price=price, qty=qty, fee=0.0, initial_qty=qty)
-
-
-def test_planner_plan_unchanged_uses_base_as_donor():
-    planner = CompensationPlanner(qty_step=0.1, min_qty=0.1, fee_taker=0.0)
-    base, mid, top = lv(100), lv(110), lv(120)
-    plan = planner.plan([top, mid, base], "Buy", 105.0, 0.0)
-    assert plan.base_level is base
-    assert [r.level for r in plan.reductions] == [top]   # самый убыточный
-    assert plan.reductions[0].qty == pytest.approx(0.3)
-
-
-def test_planner_pair_uses_lower_level_as_donor():
-    """Сворачивание передаёт планировщику только пару: донор - нижний."""
-    planner = CompensationPlanner(qty_step=0.1, min_qty=0.1, fee_taker=0.0)
-    donor, top = lv(110), lv(120)
-    plan = planner.plan([top, donor], "Buy", 115.0, 0.0)
-    assert plan.base_level is donor
-    assert plan.reductions[0].qty == pytest.approx(1.0)
-    plan = planner.plan([top, donor], "Buy", 112.0, 0.0)
-    assert plan.reductions[0].qty == pytest.approx(0.2)
+    # Цель расширения 99.01 пройдена, но 100.51 ближе шага
+    bot.proxy.set_price(99.1)
+    res = bot.strategy.resolve()
+    assert "TOO CLOSE TO LEVEL 100.51" in res.status
+    assert prices(bot) == [97.01, 100.51]

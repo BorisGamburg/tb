@@ -17,15 +17,10 @@ recovery_tf:
           bb: 0.5
 
 open_qty_pct: 1.0%          # объём уровня, % баланса
-open_step_pct: 1.0%         # дистанция в RECOVERY (новая Base, REARM)
+open_step_pct: 1.0%         # дистанция в RECOVERY (новая Base ниже всех уровней)
 
 step_atr_mult: 2.0          # шаг расширений, ATR(stack_tf)
 tp_atr_mult: 10.0           # линия TP от якоря, ATR(stack_tf)
-
-pair_close_band_pct: 0.1%   # полоса сворачивания над BE пары (узкая)
-stack_close_band_pct: 0.3%  # полоса закрытия над BE стека (шире)
-two_levels_close_min_steps: 1.5        # мин. дистанция двух уровней для BE, в шагах
-min_pnl: 0.0
 
 max_stack_pct_of_balance: 30.0%        # авария: стек дороже этого % баланса
 

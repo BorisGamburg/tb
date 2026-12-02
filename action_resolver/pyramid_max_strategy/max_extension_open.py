@@ -1,13 +1,15 @@
 from action_processor.action import Action, ActionCommand
 from action_resolver.resolve_result import ResolveResult
-from action_resolver.pyramid_max_strategy.max_market import get_top_levels
+from action_resolver.pyramid_max_strategy.max_market import (
+    get_nearest_level_behind,
+)
 
 
 class MaxExtensionOpen:
     """Расширение пирамиды (лонг, шорт зеркально) только по цене:
-    ask >= верхний уровень + шаг (шаг = step_atr_mult * ATR).
-    Отдельного REARM после сворачивания нет: уровень откроется по этому же
-    правилу.
+    - ask >= ближайший уровень ниже цены + шаг (шаг = step_atr_mult * ATR);
+    - до любого уровня стека не меньше шага (рядом со старым висящим
+      уровнем расширение не ставится).
     """
 
     def __init__(self, state_store, app_ctx, action_service, market, get_qty):
@@ -17,24 +19,28 @@ class MaxExtensionOpen:
         self.market = market
         self.get_qty = get_qty
 
-    def get_target_price(self) -> float | None:
-        """Цена, при которой откроется следующее расширение (для статуса)."""
+    def get_target_price(self, price: float) -> float | None:
+        """Цена следующего расширения от ближайшего уровня ниже price."""
         data = self.state_store.data
-        entries = data.stack.entries
-        if not entries:
+        nearest = get_nearest_level_behind(data.stack.entries, data.side, price)
+        if nearest is None:
             return None
 
-        top = get_top_levels(entries, data.side, 1)[0]
         step = self.market.get_step()
-        return top.price + step if data.side == "Buy" else top.price - step
+        if data.side == "Buy":
+            return nearest.price + step
+        return nearest.price - step
+
+    def _find_too_close(self, price: float):
+        """Уровень стека ближе шага к price или None."""
+        step = self.market.get_step()
+        for level in self.state_store.data.stack.entries:
+            if abs(level.price - price) < step:
+                return level
+        return None
 
     def process(self) -> ResolveResult:
         data = self.state_store.data
-
-        # Условие по цене
-        target = self.get_target_price()
-        if target is None:
-            return ResolveResult(False, "EXT: NO LEVELS")
 
         active_price = float(
             self.app_ctx.price_service.get_active_price(
@@ -42,6 +48,12 @@ class MaxExtensionOpen:
                 side=data.side,
             )
         )
+
+        # Условие по цене
+        target = self.get_target_price(active_price)
+        if target is None:
+            return ResolveResult(False, "EXT: NO LEVEL BEHIND")
+
         if data.side == "Buy":
             price_ok = active_price >= target
         else:
@@ -49,6 +61,13 @@ class MaxExtensionOpen:
 
         if not price_ok:
             return ResolveResult(False, f"EXT AT: {target:.6f}")
+
+        # Дистанция до всех уровней стека
+        close_level = self._find_too_close(active_price)
+        if close_level is not None:
+            return ResolveResult(
+                False, f"EXT: TOO CLOSE TO LEVEL {close_level.price}"
+            )
 
         qty = self.get_qty()
         if qty <= 0:

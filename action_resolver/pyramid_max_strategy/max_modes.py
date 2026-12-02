@@ -37,7 +37,7 @@ class MaxEmptyMode:
 
 
 class MaxProfitMode:
-    """Порядок за один шаг: TP -> разворот -> BE -> сворачивание ->
+    """Есть уровни в плюсе. Порядок за один шаг: TP -> разворот ->
     расширение. Одно действие за шаг."""
 
     def __init__(
@@ -46,16 +46,12 @@ class MaxProfitMode:
         app_ctx,
         take_profit,
         reversal,
-        be_close,
-        collapse,
         extension_open,
     ):
         self.state_store = state_store
         self.app_ctx = app_ctx
         self.take_profit = take_profit
         self.reversal = reversal
-        self.be_close = be_close
-        self.collapse = collapse
         self.extension_open = extension_open
 
     def resolve(self) -> ResolveResult:
@@ -71,22 +67,8 @@ class MaxProfitMode:
         if result is not None:
             return result
 
-        # Ожидание BE у разворота не блокирует BE и сворачивание
-        reversal_result = self.reversal.process(close_price)
-        if reversal_result is not None and reversal_result.executed:
-            return reversal_result
-
-        result = self.be_close.process()
+        result = self.reversal.process(close_price)
         if result is not None:
             return result
 
-        result = self.collapse.process()
-        if result is not None:
-            return result
-
-        result = self.extension_open.process()
-        if reversal_result is not None and not result.executed:
-            return ResolveResult(
-                False, f"{reversal_result.status} | {result.status}"
-            )
-        return result
+        return self.extension_open.process()

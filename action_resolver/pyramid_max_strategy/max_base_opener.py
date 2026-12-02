@@ -6,8 +6,8 @@ class MaxBaseOpener(PyrHaBreakoutOpener):
     состояние stack_tf (ТФ, на котором открыта Base) и tp_anchor (дно
     разворота по трём HA-свечам сигнала).
 
-    Используется и при пустом стеке, и модулем RecoveryMode для новой
-    нижней Base: сам модуль не меняется. Лесенку RecoveryMode/EmptyMode
+    Используется и при пустом стеке, и общим BaseOpen для новой
+    нижней Base в RECOVERY. Лесенку BaseOpen/EmptyMode
     сдвигают уже после open(), поэтому здесь tf_set.tf - ещё ТФ Base.
     """
 

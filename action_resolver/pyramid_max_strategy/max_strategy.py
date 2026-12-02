@@ -1,40 +1,36 @@
 """pyramid_max: пирамида на импульсе. Спецификация: «pyramid_max
 спецификация стратегии.md» в корне репозитория.
 
-После полного закрытия стека (TP, разворот, BE) бот не останавливается:
-лесенка сбрасывается на первую ступень, stack_tf и tp_anchor обнуляются,
-и стратегия ждёт следующую Base (новый цикл).
+Режимы: EMPTY (стек пуст), PROFIT (есть уровни в плюсе), RECOVERY (в плюсе
+ни одного уровня). TP и разворот закрывают только уровни в плюсе, уровни в
+минусе остаются висеть, стратегия их не трогает. Компенсации, REARM,
+BE-закрытия стека и сворачивания пары нет.
+
+После закрытия по TP или развороту бот не останавливается: лесенка
+сбрасывается на первую ступень, stack_tf и tp_anchor обнуляются, и
+стратегия начинает новый цикл (даже если старые уровни остались в стеке).
 """
 from action_resolver.base_strategy import BaseStrategy
 from action_processor.action_service import ActionService
 from action_resolver.resolve_result import ResolveResult
-from action_resolver.pyramid_2_strategy.pyramid_mode_resolver import (
-    PyramidModeResolver,
-)
-from action_resolver.pyramid_2_strategy.pyr_be_close import PyrBeClose
 from action_resolver.pyramid_2_strategy.pyr_qty_calculator import (
     PyrQtyCalculator,
 )
 from action_resolver.pyramid_2_strategy.pyramid_strategy import (
     StackLimitExceededError,
 )
-from common.recovery.recovery_mode import RecoveryMode
+from common.recovery.base_open import BaseOpen
 from common.unwind.unwinder import Unwinder
-from action_resolver.pyramid_max_strategy.max_market import (
-    MaxMarket,
-    get_base_level,
-)
+from action_resolver.pyramid_max_strategy.max_market import MaxMarket
 from action_resolver.pyramid_max_strategy.max_base_signal import MaxBaseSignal
 from action_resolver.pyramid_max_strategy.max_base_opener import MaxBaseOpener
 from action_resolver.pyramid_max_strategy.max_extension_open import (
     MaxExtensionOpen,
 )
-from action_resolver.pyramid_max_strategy.max_collapse import MaxCollapse
 from action_resolver.pyramid_max_strategy.max_exits import (
+    MaxProfitCloser,
     MaxReversal,
-    MaxStackCloser,
     MaxTakeProfit,
-    MaxTwoLevelDistance,
 )
 from action_resolver.pyramid_max_strategy.max_modes import (
     MaxEmptyMode,
@@ -42,7 +38,9 @@ from action_resolver.pyramid_max_strategy.max_modes import (
 )
 
 
-# Минут: на старших ТФ HA-свеча может долго оставаться «не того» цвета
+EMPTY_MODE = "EMPTY_MODE"
+PROFIT_MODE = "PROFIT_MODE"
+RECOVERY_MODE = "RECOVERY_MODE"
 
 
 class PyramidMaxStrategy(BaseStrategy):
@@ -94,8 +92,9 @@ class PyramidMaxStrategy(BaseStrategy):
             get_qty=self.get_qty,
         )
 
-        closer = MaxStackCloser(state_store, app_ctx, self.unwinder)
-        self.distance = MaxTwoLevelDistance(state_store, self.market)
+        self.closer = MaxProfitCloser(
+            state_store, app_ctx, trading_info, self.unwinder
+        )
         self.extension_open = MaxExtensionOpen(
             state_store=state_store,
             app_ctx=app_ctx,
@@ -103,49 +102,31 @@ class PyramidMaxStrategy(BaseStrategy):
             market=self.market,
             get_qty=self.get_qty,
         )
-        self.collapse = MaxCollapse(
-            state_store=state_store,
-            app_ctx=app_ctx,
-            trading_info=trading_info,
-            action_service=self.action_service,
-            unwinder=self.unwinder,
-        )
         self.take_profit = MaxTakeProfit(
-            state_store, app_ctx, self.market, closer
+            state_store, app_ctx, self.market, self.closer
         )
         self.profit_mode = MaxProfitMode(
             state_store=state_store,
             app_ctx=app_ctx,
             take_profit=self.take_profit,
             reversal=MaxReversal(
-                state_store, app_ctx, trading_info, self.market, closer
+                state_store, app_ctx, self.market, self.closer
             ),
-            be_close=PyrBeClose(
-                state_store=state_store,
-                app_ctx=app_ctx,
-                trading_info=trading_info,
-                unwinder=self.unwinder,
-                be_close_buffer_pct=data.stack_close_band_pct,
-                check_distance=self.distance.check,
-            ),
-            collapse=self.collapse,
             extension_open=self.extension_open,
         )
 
-        # RECOVERY из pyramid_2 без изменений; дистанция - open_step_pct
-        self.recovery_mode = RecoveryMode(
+        # RECOVERY: только новая Base ниже всех уровней (общий BaseOpen:
+        # сигнал, «новая Base», дистанция open_step_pct, сдвиг лесенки).
+        # Компенсации и REARM нет.
+        self.recovery_base = BaseOpen(
             state_store=state_store,
             app_ctx=app_ctx,
-            trading_info=trading_info,
-            action_service=self.action_service,
-            unwinder=self.unwinder,
-            ha_opener=self.base_opener,
             get_qty=self.get_qty,
             step_ratio=float(data.open_step_pct) / 100,
+            ha_opener=self.base_opener,
         )
 
         self._log_parameters()
-        self._warn_parameters()
 
     def get_qty(self) -> float:
         _, qty = self.qty_calculator.calculate()
@@ -167,27 +148,18 @@ class PyramidMaxStrategy(BaseStrategy):
         # Аварийная защита от ликвидации: до любой другой логики.
         self._check_stack_limit(current_price)
 
-        had_levels = bool(data.stack.entries)
+        mode = self._resolve_mode(current_price)
 
-        mode = PyramidModeResolver.resolve(
-            side=data.side,
-            current_price=current_price,
-            stack_mng=self.state_store.stack_mng,
-            fee_taker=self.trading_info.fee_taker,
-        )
-
-        if mode == PyramidModeResolver.EMPTY_MODE:
+        self.closer.cycle_done = False
+        if mode == EMPTY_MODE:
             result = self.empty_mode.resolve()
-        elif mode == PyramidModeResolver.PROFIT_MODE:
+        elif mode == PROFIT_MODE:
             result = self.profit_mode.resolve()
-        elif mode == PyramidModeResolver.RECOVERY_MODE:
-            wait = self._recovery_wait(current_price)
-            result = wait if wait is not None else self.recovery_mode.resolve()
         else:
-            raise ValueError(f"Unsupported Pyramid mode: {mode}")
+            result = self.recovery_base.process()
 
-        # Стек был и полностью закрыт -> цикл завершён, начинаем новый
-        if had_levels and not data.stack.entries:
+        # Закрытие по TP или развороту -> новый цикл
+        if self.closer.cycle_done:
             self._start_new_cycle(result.status)
 
         return ResolveResult(
@@ -195,9 +167,18 @@ class PyramidMaxStrategy(BaseStrategy):
             status=self._build_status_line(mode, current_price, result.status),
         )
 
+    def _resolve_mode(self, current_price: float) -> str:
+        entries = self.state_store.data.stack.entries
+        if not entries:
+            return EMPTY_MODE
+        if self.closer.get_levels(current_price):
+            return PROFIT_MODE
+        return RECOVERY_MODE
+
     def _start_new_cycle(self, close_status: str) -> None:
-        """Полное закрытие стека: лесенка на первую ступень, состояние
-        прошлой пирамиды обнуляется, дальше EMPTY ждёт новую Base."""
+        """Закрытие по TP или развороту: лесенка на первую ступень,
+        состояние прошлой пирамиды обнуляется. Старые уровни в минусе
+        (если есть) остаются в стеке."""
         data = self.state_store.data
 
         data.reset_tf()
@@ -206,7 +187,7 @@ class PyramidMaxStrategy(BaseStrategy):
         self.state_store.save()
 
         self.app_ctx.logger.info(
-            f"[CYCLE DONE] стек закрыт полностью | {close_status} | "
+            f"[CYCLE DONE] {close_status} | "
             f"лесенка -> {data.recovery_tf.tf}, жду новую Base"
         )
 
@@ -234,22 +215,6 @@ class PyramidMaxStrategy(BaseStrategy):
                 f"ордера на бирже не отменены - проверьте вручную."
             )
 
-    def _recovery_wait(self, current_price: float) -> ResolveResult | None:
-        """Как в pyramid_2: цена выше Base и ровно два слишком близких
-        уровня -> Recovery не запускаем. Дистанция - в текущих шагах."""
-        data = self.state_store.data
-        base_price = get_base_level(data.stack.entries, data.side).price
-
-        if data.side == "Buy":
-            above_base = current_price > base_price
-        else:
-            above_base = current_price < base_price
-
-        if not above_base:
-            return None
-
-        return self.distance.check()
-
     # ------------------------------------------------------------------
 
     def _build_status_line(
@@ -262,39 +227,29 @@ class PyramidMaxStrategy(BaseStrategy):
         ticker = self.app_ctx.proxy_driver.get_ticker(data.symbol)
         status = f"BID/ASK: {ticker['bid']:.6f} — {ticker['ask']:.6f} | "
 
-        if mode == PyramidModeResolver.EMPTY_MODE:
+        if mode == EMPTY_MODE:
             status += "MODE: ⚪ EMPTY | "
             status += f"HA({data.recovery_tf.tf}) "
             status += f"BB({data.recovery_tf.bb:g}) | "
             return (status + mode_status).rstrip(" |")
 
-        if mode == PyramidModeResolver.PROFIT_MODE:
+        in_profit = len(self.closer.get_levels(current_price))
+        total = len(data.stack.entries)
+
+        if mode == PROFIT_MODE:
             status += "MODE: 🟢 PROFIT | "
         else:
             status += "MODE: 🔴 RECOVERY | "
+            status += f"HA({data.recovery_tf.tf}) "
+            status += f"BB({data.recovery_tf.bb:g}) | "
 
-        stack_be = self.state_store.stack_mng.calculate_break_even_price(
-            data.side,
-            self.trading_info.fee_taker,
-        )
-        if stack_be is not None:
-            if data.side == "Buy":
-                buffer_pct = (current_price - stack_be) / current_price * 100
-            else:
-                buffer_pct = (stack_be - current_price) / current_price * 100
-            status += f"BE: {stack_be:.6f} ({buffer_pct:+.2f}%) | "
+        status += f"LEVELS: {total} (in profit {in_profit}) | "
 
-        status += f"LEVELS: {len(data.stack.entries)} | "
-
-        if data.stack.entries:
+        if mode == PROFIT_MODE:
             status += f"TF: {self.market.get_stack_tf()} | "
-            if mode == PyramidModeResolver.PROFIT_MODE:
-                tp_price = self.market.get_tp_price()
-                if tp_price is not None:
-                    status += f"TP: {tp_price:.6f} | "
-                collapse_at = self.collapse.get_trigger_price()
-                if collapse_at is not None:
-                    status += f"COLLAPSE AT: {collapse_at:.6f} | "
+            tp_price = self.market.get_tp_price()
+            if tp_price is not None:
+                status += f"TP: {tp_price:.6f} | "
 
         return (status + mode_status).rstrip(" |")
 
@@ -313,29 +268,7 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Recovery step: {data.open_step_pct}%\n"
             f"Step: {data.step_atr_mult} ATR\n"
             f"TP: {data.tp_atr_mult} ATR от якоря\n"
-            f"Pair close band: {data.pair_close_band_pct}%\n"
-            f"Stack close band: {data.stack_close_band_pct}%\n"
-            f"Min close steps: {data.two_levels_close_min_steps}\n"
-            f"Min pnl: {data.min_pnl}\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
             f"Stack TF: {data.stack_tf} | TP anchor: {data.tp_anchor}\n"
             f"Sleep interval: {data.sleep_interval}\n"
         )
-
-    def _warn_parameters(self) -> None:
-        data = self.state_store.data
-        logger = self.app_ctx.logger
-
-        if data.two_levels_close_min_steps <= 1:
-            logger.warning(
-                f"⚠️ two_levels_close_min_steps={data.two_levels_close_min_steps} <= 1: два "
-                f"уровня на обычном шаге будут закрываться по BE, и стек "
-                f"может закрыться сразу после открытия второго уровня"
-            )
-
-        if data.stack_close_band_pct <= data.pair_close_band_pct:
-            logger.warning(
-                f"⚠️ stack_close_band_pct={data.stack_close_band_pct}% не "
-                f"больше pair_close_band_pct={data.pair_close_band_pct}%: "
-                f"по спецификации полоса стека шире полосы пары"
-            )
