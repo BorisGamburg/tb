@@ -43,7 +43,7 @@ class StatusLine:
 
         self.append_ha_part(entry_check_result, text)
 
-        self.append_rsi_part(entry_check_result, text)
+        self.append_bb_part(entry_check_result, text)
 
         return self.append_dist_part(entry_check_result, text)
 
@@ -78,38 +78,25 @@ class StatusLine:
 
         return text
 
-    def append_rsi_part(
+    def append_bb_part(
         self,
         check_result,
         text,
     ):
-        text.append(" | RSI: ", style="cyan")
+        text.append(" | BB: ", style="cyan")
         if check_result is not None:
-            rsi = check_result.rsi_check_result.details
+            bb = check_result.bb_check_result.details
 
-            tf_th = (
-                f"{rsi.threshold:.0f}"
-                if rsi.threshold is not None
-                else "N/A"
-            )
-
-            tf_v = (
-                f"{rsi.value:.1f}"
-                if rsi.value is not None
-                else "N/A"
-            )
-
-            if rsi.value is not None and rsi.threshold is not None:
-                operator = ">" if rsi.value > rsi.threshold else "<"
+            if bb.limit_price is None:
+                text.append(f"({bb.tf}m) off")
             else:
-                operator = ""
+                sign = ">=" if self.side == "Sell" else "<="
+                text.append(
+                    f"({bb.tf}m) [{bb.price:.7f}{sign}{bb.limit_price:.7f}] "
+                    f"zone={bb.zone:g}"
+                )
 
-            text.append(
-                f"({rsi.tf}m) "
-                f"cur:{tf_v} {operator} thres:{tf_th}"
-            )
-
-            self._append_status_circle(text, check_result.rsi_check_result.ok)
+            self._append_status_circle(text, check_result.bb_check_result.ok)
         else:
             text.append(
                 "N/A",

@@ -83,7 +83,7 @@ class EntryMng:
 
         entry_allowed = entry_check_result.entry_allowed
         ha_ok = entry_check_result.ha_revers_result.ok
-        rsi_ok = entry_check_result.rsi_check_result.ok
+        bb_ok = entry_check_result.bb_check_result.ok
         distance_ok = entry_check_result.distance_check_result.ok
 
         if self.app_ctx.notifier is None:
@@ -91,7 +91,7 @@ class EntryMng:
 
         self.app_ctx.notifier.log_distance_blocked(
             ha_ok,
-            rsi_ok,
+            bb_ok,
             distance_ok,
         )
 

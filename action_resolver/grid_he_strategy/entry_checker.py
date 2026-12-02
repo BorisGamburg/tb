@@ -25,21 +25,24 @@ class DistanceCheckResult:
     details: DistanceCheckDetails
 
 @dataclass
-class RsiCheckDetails:
+class BBCheckDetails:
     tf: str
-    value: float | None
-    threshold: float | None
+    price: float | None
+    zone: float               # entry_bb_zone (1 - фильтр выключен)
+    limit_price: float | None # граница зоны входа (None - фильтр выключен)
+    bb_upper: float | None = None
+    bb_lower: float | None = None
 
 @dataclass
-class RsiCheckResult:
+class BBCheckResult:
     ok: bool
-    details: RsiCheckDetails
+    details: BBCheckDetails
 
 @dataclass
 class EntryCheckResult:
     entry_allowed: bool
     ha_revers_result: HAReversResult
-    rsi_check_result: RsiCheckResult
+    bb_check_result: BBCheckResult
     distance_check_result: DistanceCheckResult
 
 class EntryChecker:
@@ -68,29 +71,6 @@ class EntryChecker:
             proxy_driver=self.proxy_driver,
             symbol=self.symbol,
         )        
-
-    def _get_rsi_last_closed(self, tf):
-
-        data = self.proxy_driver.get_rsi(
-            symbol=self.symbol,
-            tf=tf
-        )
-
-        return data.get("rsi_last_closed")
-
-    def _is_rsi_entry_threshold_ok(
-        self,
-        rsi,
-        threshold
-    ) -> bool:
-
-        if rsi is None or threshold is None:
-            return False
-
-        if self.side == "Sell":
-            return rsi >= threshold
-
-        return rsi <= threshold
 
     def _check_distance(self) -> DistanceCheckResult:
         # Получаем уровни
@@ -221,48 +201,76 @@ class EntryChecker:
 
         return atr
 
-    def _check_rsi(self) -> RsiCheckResult:
+    def _check_bb(self) -> BBCheckResult:
+        """
+        Фильтр положения цены в канале Боллинджера (live свеча)
+        на TF входа текущего уровня.
+        Sell: цена >= upper - zone * (upper - lower)
+        Buy:  цена <= lower + zone * (upper - lower)
+        zone = 1 -> фильтр выключен (канал не запрашивается).
+        """
         entries = self.state_store.stack_mng.data.entries
         level = len(entries)
         tpl = self.map_mng.get_template_by_level(level)
 
-        rsi_tf = self._get_rsi_last_closed(
-            tpl.entry_tf_ha_rsi
-        )
-        tf_threshold = tpl.entry_tf_threshold_rsi
-        rsi_tf_entry_ok = self._is_rsi_entry_threshold_ok(
-            rsi_tf,
-            tf_threshold
+        tf = tpl.entry_tf_ha
+        zone = float(tpl.entry_bb_zone)
+
+        # Цена, по которой будет выставлен входной ордер (как для пробоя HA)
+        price = self.price_service.get_active_price(
+            self.symbol,
+            self.side,
         )
 
-        rsi_check_details = RsiCheckDetails(
-            tf=tpl.entry_tf_ha_rsi,
-            value=rsi_tf,
-            threshold=tf_threshold,
+        if zone >= 1:
+            return BBCheckResult(
+                ok=True,
+                details=BBCheckDetails(
+                    tf=tf,
+                    price=price,
+                    zone=zone,
+                    limit_price=None,
+                ),
+            )
+
+        bb = self.bb_service.get_live(tf)
+        lower, upper = float(bb["lower"]), float(bb["upper"])
+        width = upper - lower
+
+        if self.side == "Sell":
+            limit_price = upper - zone * width
+            ok = price >= limit_price
+        else:
+            limit_price = lower + zone * width
+            ok = price <= limit_price
+
+        return BBCheckResult(
+            ok=ok,
+            details=BBCheckDetails(
+                tf=tf,
+                price=price,
+                zone=zone,
+                limit_price=limit_price,
+                bb_upper=upper,
+                bb_lower=lower,
+            ),
         )
 
-        rsi_check_result = RsiCheckResult(
-            ok=rsi_tf_entry_ok,
-            details=rsi_check_details,
-        )
-
-        return rsi_check_result
-        
     def check(self) -> EntryCheckResult:
         ha_revers_result = self._check_ha_revers()
-        rsi_check_result = self._check_rsi()
+        bb_check_result = self._check_bb()
         distance_check_result = self._check_distance()
 
         entry_allowed = (
             ha_revers_result.ok
-            and rsi_check_result.ok
+            and bb_check_result.ok
             and distance_check_result.ok
         )
 
         entry_check_result = EntryCheckResult(
             entry_allowed=entry_allowed,
             ha_revers_result=ha_revers_result,
-            rsi_check_result=rsi_check_result,
+            bb_check_result=bb_check_result,
             distance_check_result=distance_check_result,
         )
 

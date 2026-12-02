@@ -43,4 +43,4 @@ class GridHEMapMng:
 
     def get_tf_for_level(self, level: int) -> str:
         tpl = self.get_template_by_level(level)
-        return tpl.entry_tf_ha_rsi
+        return tpl.entry_tf_ha

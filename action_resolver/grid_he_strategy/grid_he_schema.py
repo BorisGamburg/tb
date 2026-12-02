@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from typing import Dict, Literal
 
 from action_processor.state.stack_schema import StackData
@@ -10,13 +10,23 @@ class GridHETemplate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # TF входа по пробою HA и RSI.
+    # TF входа по пробою HA и канала Боллинджера для фильтра входа.
     # Этот же TF используется для выхода уровня по обратному пробою HA.
-    entry_tf_ha_rsi: AllowedTimeframes
-    entry_tf_threshold_rsi: float
+    entry_tf_ha: AllowedTimeframes
+    # Фильтр Боллинджера на вход: 0 < x <= 1 (1 - фильтр выключен)
+    # Sell: цена >= upper - x * (upper - lower)
+    # Buy:  цена <= lower + x * (upper - lower)
+    entry_bb_zone: float
     entry_dist_tf_bbw: AllowedTimeframes
     entry_dist_multiplier_bbw: float
     qty_pct: Pct
+
+    @field_validator("entry_bb_zone")
+    @classmethod
+    def _check_entry_bb_zone(cls, v: float) -> float:
+        if not 0 < v <= 1:
+            raise ValueError(f"entry_bb_zone={v} must be in (0, 1]")
+        return v
 
 
 class GridHESchema(BaseModel):
