@@ -23,3 +23,10 @@ class HedgeStatus:
     breakeven: float | None = None     # реальная цена безубытка основной
     trend_blocked: bool = False        # достройка ждёт тренда (HA-свеча не того цвета)
     trend_color: str | None = None     # цвет HA-свечи фильтра: green | red | doji
+    # Хеджевая сторона целиком (все боты) и собственный стек Hedge 3
+    hedge_side_qty: float | None = None   # объём хеджевой стороны по кэшфлоу
+    own_hedge_qty: float | None = None    # объём собственного стека
+    hedge_pnl: float | None = None        # результат хеджевой стороны (кэшфлоу)
+    symbol_pnl: float | None = None       # итог по символу: основная + хеджевая
+    cashflow_wait: bool = False   # ждём, пока кэшфлоу учтёт своё исполнение
+    unwind_no_own: bool = False   # сворачивать пора, но своих уровней нет

@@ -2,7 +2,7 @@ from enum import Enum
 from typing import Callable
 
 from action_resolver.hedge_3_strategy.protect_calc import (
-    calc_required_protect_ratio,
+    calc_ratio_from_net_loss,
 )
 
 
@@ -32,32 +32,21 @@ class HedgeProtectCheck:
     def get_ratios(
         self,
         main_qty: float,
-        main_cash: float,
-        main_cf_qty: float,
         hedge_qty: float,
-        hedge_entry: float,
-        bid: float,
-        ask: float,
-        hedge_fee: float = 0.0,
+        net_loss: float,
     ) -> tuple[float, float]:
         """(текущая, требуемая) защита; main_qty > 0.
 
-        main_qty            - объём основной позиции на бирже (для текущей защиты);
-        main_cash, main_cf_qty - кэшфлоу основной позиции из proxy.
+        main_qty  - объём основной стороны по кэшфлоу;
+        hedge_qty - объём всей хеджевой стороны по кэшфлоу (все боты);
+        net_loss  - чистый убыток по символу (убыток > 0).
         """
         curr_ratio = hedge_qty / main_qty
 
-        required_ratio = calc_required_protect_ratio(
-            main_side=self.main_side,
-            main_cash=main_cash,
-            main_qty=main_cf_qty,
-            hedge_qty=hedge_qty,
-            hedge_entry=hedge_entry,
-            bid=bid,
-            ask=ask,
+        required_ratio = calc_ratio_from_net_loss(
+            net_loss=net_loss,
             balance=self.get_balance(),
             max_loss_ratio=self.max_loss_ratio,
-            hedge_fee=hedge_fee,
         )
 
         return curr_ratio, required_ratio

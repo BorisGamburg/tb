@@ -71,7 +71,7 @@ class Hedge3Strategy(BaseStrategy):
             f"Profit tolerance: {data.profit_tolerance_pct}%\n"
             f"Loss tolerance: {data.loss_tolerance_pct}%\n"
             f"Protect max loss: {data.protect_max_loss_pct}%\n"
-            f"Main cashflow since: {data.main_cashflow_since}\n"
+            f"Cashflow since: {data.cashflow_since}\n"
             f"Build trend TF: {data.build_trend_tf}\n"
             f"Start TF: {start_tf}\n"
             f"Recovery enabled: {data.recovery_enabled}\n"
@@ -273,6 +273,10 @@ class Hedge3Strategy(BaseStrategy):
         protection_mark = "✓" if protection_ok else "✗"
 
         mode_text = status.mode.name
+        if status.cashflow_wait:
+            mode_text = "HOLD (WAIT CASHFLOW)"
+        if status.unwind_no_own:
+            mode_text = "HOLD (NO OWN LEVELS)"
         if status.mode.name == "UNWIND" and status.unwind_wait:
             mode_text = "UNWIND (WAIT)"
         if status.mode.name == "BUILD" and status.trend_blocked:
@@ -295,6 +299,17 @@ class Hedge3Strategy(BaseStrategy):
         breakeven = (f"{status.breakeven:.6f}"
                      if status.breakeven is not None else "—")
 
+        hedge_info = ""
+        if status.hedge_side_qty is not None:
+            own = (f" (own {status.own_hedge_qty:g})"
+                   if status.own_hedge_qty is not None else "")
+            hedge_info = f"HEDGE: {status.hedge_side_qty:g}{own} | "
+
+        symbol_pnl = ""
+        if status.hedge_pnl is not None and status.symbol_pnl is not None:
+            symbol_pnl = (f"HEDGE PNL: {status.hedge_pnl:+.4f} | "
+                          f"SYMBOL PNL: {status.symbol_pnl:+.4f} | ")
+
         build_indicator = ""
         if status.mode.name == "BUILD":
             dist_marker = "🟢" if build_distance_allowed else "🔴"
@@ -304,7 +319,9 @@ class Hedge3Strategy(BaseStrategy):
             f"BID/ASK: {status.bid:.6f} — {status.ask:.6f} | "
             f"PROTECTION: cur={status.protection_current:.3f} "
             f"req={status.protection_required:.3f} {protection_mark} | "
+            f"{hedge_info}"
             f"PNL: {status.pnl:+.4f}{bybit_pnl} | "
+            f"{symbol_pnl}"
             f"BE: {breakeven} | "
             f"SCHEME: {status.scheme} | "
             f"MODE: {mode_text}"

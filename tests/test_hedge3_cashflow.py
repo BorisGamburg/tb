@@ -1,4 +1,4 @@
-"""Hedge 3 + кэшфлоу основной позиции: прогон HedgeModeMng на поддельном proxy.
+"""Hedge 3 + кэшфлоу обеих сторон: прогон HedgeModeMng на поддельном proxy.
 
 Запуск из корня проекта:
     python -m pytest tests/test_hedge3_cashflow.py -v
@@ -33,12 +33,30 @@ def cashflow(status="ok", cash=1.987266, qty=136.0, exchange_qty=136.0, msg=""):
             "qty_diff": qty - exchange_qty, "updated_at": 0.0}
 
 
+# Кэшфлоу хеджевой стороны, совпадающий со стеком ARIA (только Hedge 3):
+# лонг 22 монеты, cash = -(покупки) - комиссии
+ARIA_HEDGE_QTY = float(sum(q for _, q, _, _ in ARIA_STACK))
+ARIA_HEDGE_CASH = -sum(p * q for p, q, _, _ in ARIA_STACK) - sum(
+    f * q / i for _, q, f, i in ARIA_STACK)
+
+
+def hedge_cashflow(qty=ARIA_HEDGE_QTY, cash=ARIA_HEDGE_CASH, status="ok",
+                   exchange_qty=None, msg=""):
+    exchange_qty = qty if exchange_qty is None else exchange_qty
+    return {"status": status, "message": msg, "cash": cash,
+            "trades_cash": cash, "fees": 0.0, "funding": 0.0,
+            "qty": qty, "exchange_qty": exchange_qty,
+            "qty_diff": qty - exchange_qty, "updated_at": 0.0}
+
+
 class FakeProxy:
-    """Как proxy_driver для ARIA 30.11: шорт 136, Bybit показывает ~-2$."""
+    """Как proxy_driver для ARIA 30.11: шорт 136, Bybit показывает ~-2$.
+    cf - кэшфлоу основной стороны, hedge_cf - хеджевой."""
 
     def __init__(self, main_side="Sell"):
         self.main_side = main_side
         self.cf = cashflow()
+        self.hedge_cf = hedge_cashflow()
         self.bid, self.ask = 0.35445, 0.35465
         self.calls = []
         self.ha_color = "green"
@@ -52,7 +70,7 @@ class FakeProxy:
         return {"curr": {"color": self.ha_color}}
 
     def get_position(self, symbol, side):
-        assert side == self.main_side, "хедж берётся из стека, не с биржи"
+        assert side == self.main_side, "хедж берётся из кэшфлоу, не с биржи"
         return {"size": 136.0, "entry_price": 0.34025432}
 
     def get_balance(self):
@@ -60,7 +78,7 @@ class FakeProxy:
 
     def get_side_cashflow(self, symbol, side, since):
         self.calls.append((symbol, side, since))
-        return self.cf
+        return self.cf if side == self.main_side else self.hedge_cf
 
 
 class TI:
@@ -72,7 +90,7 @@ def make(proxy=None, hedge_side="Buy", trend_tf="5"):
     proxy = proxy or FakeProxy()
     data = NS(symbol="ARIAUSDT", side=hedge_side, hedge_step_pct=0.5, hedge_qty_pct=2.0,
               profit_tolerance_pct=0.2, loss_tolerance_pct=0.05,
-              protect_max_loss_pct=10.0, main_cashflow_since=date(2026, 10, 1),
+              protect_max_loss_pct=10.0, cashflow_since=date(2026, 10, 1),
               build_trend_tf=trend_tf)
     entries = [NS(price=p, qty=q, fee=f, initial_qty=i) for p, q, f, i in ARIA_STACK]
     ss = NS(data=data, stack_mng=NS(data=NS(entries=entries)))
@@ -80,9 +98,10 @@ def make(proxy=None, hedge_side="Buy", trend_tf="5"):
     return HedgeModeMng(app_ctx, ss, TI(), unwinder=NS()), proxy
 
 
-def test_init_calls_cashflow_once_with_config_date():
+def test_init_calls_cashflow_both_sides_with_config_date():
     mng, proxy = make()
-    assert proxy.calls == [("ARIAUSDT", "Sell", "2026-10-01")]
+    assert proxy.calls == [("ARIAUSDT", "Sell", "2026-10-01"),
+                           ("ARIAUSDT", "Buy", "2026-10-01")]
 
 
 @pytest.mark.parametrize("status", ["error", "mismatch"])
@@ -178,6 +197,7 @@ def test_trend_filter_short_hedge_mirror(color, allowed):
     """Основная в лонге, хедж шорт: достройка только на красной свече."""
     proxy = FakeProxy(main_side="Buy")
     proxy.cf = cashflow(cash=-136 * 0.40)            # лонг куплен дороже - реальный убыток
+    proxy.hedge_cf = hedge_cashflow(qty=0.0, cash=0.0)   # шортов нет
     mng, _ = make(proxy, hedge_side="Sell")
     proxy.bid, proxy.ask = 0.3450, 0.3452
     proxy.ha_color = color
@@ -225,3 +245,106 @@ def test_status_line_trend_blocked():
                                           build_trend_tf="5")))
     line = Hedge3Strategy._Hedge3Strategy__build_status_line(fake_self, status)
     assert "MODE: BUILD ⏸ TREND 🔴 5" in line
+
+
+# --- Защита по всей хеджевой стороне (все боты) ------------------------------
+
+def test_protection_counts_whole_hedge_side():
+    """Другие боты держат лонг: защита считается по всей стороне, не по стеку."""
+    proxy = FakeProxy()
+    proxy.hedge_cf = hedge_cashflow(qty=60.0, cash=-60 * 0.355)
+    mng, _ = make(proxy)
+    _, status = mng._check_with_context(mng._load_context())
+    assert status.protection_current == pytest.approx(60 / 136)
+    assert status.hedge_side_qty == 60.0
+    assert status.own_hedge_qty == ARIA_HEDGE_QTY
+
+
+def test_symbol_result_includes_hedge_side_cash():
+    """Прибыль хеджевой стороны (в т.ч. чужая) уменьшает чистый убыток."""
+    proxy = FakeProxy()
+    # Лонг 22 куплен дёшево: прибыль ~ 22 * (0.35445 - 0.20) = +3.4$
+    proxy.hedge_cf = hedge_cashflow(qty=22.0, cash=-22 * 0.20)
+    mng, _ = make(proxy)
+    ctx = mng._load_context()
+    assert ctx.hedge_result == pytest.approx(-22 * 0.20 + 22 * 0.35445)
+    assert ctx.symbol_result == pytest.approx(ctx.main_result + ctx.hedge_result)
+
+
+def test_overprotected_without_own_levels_holds():
+    """Перезащита за счёт чужих лонгов, своих уровней нет -> ничего не делаем."""
+    proxy = FakeProxy()
+    proxy.hedge_cf = hedge_cashflow(qty=136.0, cash=-136 * 0.3545)
+    proxy.cf = cashflow(cash=136 * 0.3540)            # убыток небольшой
+    mng, _ = make(proxy)
+    mng.state_store.stack_mng.data.entries = []
+    result, status = mng._check_with_context(mng._load_context())
+    assert status.scheme == "A"
+    assert status.mode == HedgeMode.HOLD
+    assert status.unwind_no_own
+
+
+def test_unwind_steps_capped_by_own_stack():
+    """Сворачивать можно не больше своего стека."""
+    proxy = FakeProxy()
+    proxy.hedge_cf = hedge_cashflow(qty=136.0, cash=-136 * 0.3545)
+    proxy.cf = cashflow(cash=136 * 0.3540)
+    mng, _ = make(proxy)
+    calls = []
+
+    def check_breakeven(levels, side, qty, price, min_pnl, profit_order):
+        calls.append(qty)
+        return None
+
+    mng.unwinder = NS(check_breakeven=check_breakeven)
+    mng._check_with_context(mng._load_context())
+    # шаг = 2% от 136 ~ 3 монеты, свой стек 22 -> не больше 8 шагов (24)
+    assert calls and max(calls) <= 24
+
+
+def test_wait_cashflow_after_own_fill():
+    """Своё исполнение: пока кэшфлоу его не учёл - HOLD (WAIT CASHFLOW)."""
+    mng, proxy = make()
+    far_from_levels(proxy)
+    mng._check_with_context(mng._load_context())       # цикл 1: BUILD
+
+    # Исполнился свой уровень 3 монеты, кэшфлоу ещё старый (22)
+    entries = mng.state_store.stack_mng.data.entries
+    entries.append(NS(price=0.3451, qty=3, fee=0.001, initial_qty=3))
+    proxy.hedge_cf = hedge_cashflow(qty=ARIA_HEDGE_QTY, exchange_qty=25.0,
+                                    status="mismatch")
+    _, status = mng._check_with_context(mng._load_context())
+    assert status.mode == HedgeMode.HOLD and status.cashflow_wait
+
+    # Кэшфлоу учёл исполнение и совпал с биржей -> регулятор снова работает
+    proxy.hedge_cf = hedge_cashflow(qty=25.0, cash=ARIA_HEDGE_CASH - 3 * 0.3451)
+    _, status = mng._check_with_context(mng._load_context())
+    assert not status.cashflow_wait
+    assert status.mode == HedgeMode.BUILD
+    assert status.hedge_side_qty == 25.0
+
+
+def test_wait_cashflow_timeout_releases(monkeypatch):
+    mng, proxy = make()
+    far_from_levels(proxy)
+    mng._check_with_context(mng._load_context())
+    mng.state_store.stack_mng.data.entries.append(
+        NS(price=0.3451, qty=3, fee=0.001, initial_qty=3))
+    _, status = mng._check_with_context(mng._load_context())
+    assert status.cashflow_wait
+    mng._cf_wait_started -= mng.CF_WAIT_WARN_AFTER + 1
+    _, status = mng._check_with_context(mng._load_context())
+    assert not status.cashflow_wait
+
+
+def test_status_line_shows_hedge_side_and_symbol_pnl():
+    from action_resolver.hedge_3_strategy.hedge_3_strategy import Hedge3Strategy
+    proxy = FakeProxy()
+    proxy.hedge_cf = hedge_cashflow(qty=60.0, cash=-60 * 0.355)
+    mng, _ = make(proxy)
+    _, status = mng._check_with_context(mng._load_context())
+    fake_self = NS(state_store=NS(data=NS(recovery_enabled=False, recovery_timeframe="120",
+                                          build_trend_tf="5")))
+    line = Hedge3Strategy._Hedge3Strategy__build_status_line(fake_self, status)
+    assert "HEDGE: 60 (own 22)" in line
+    assert "HEDGE PNL:" in line and "SYMBOL PNL:" in line

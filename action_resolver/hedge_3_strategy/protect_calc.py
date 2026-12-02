@@ -1,15 +1,59 @@
 """Расчёт требуемой защиты Hedge 3 по лимиту чистого убытка.
 
-Основная позиция - по реальному денежному потоку (кэшфлоу) из proxy
+Обе стороны символа - по реальному денежному потоку (кэшфлоу) из proxy
 (get_side_cashflow), а не по средней цене Bybit:
-    cash - деньги по сделкам основной позиции с даты начала счёта
+    cash - деньги по сделкам стороны с даты начала счёта
            (продажи +, покупки -, комиссии -, funding +/-);
-    qty  - объём основной позиции по этим сделкам.
+    qty  - объём позиции стороны по этим сделкам.
 
-Хедж - из собственного стека: объём, средняя цена, комиссии открытия.
+Хеджевая сторона учитывается целиком (все боты на этой стороне), а не
+только собственный стек Hedge 3. Чистый убыток = -(результат основной
+стороны + результат хеджевой стороны), то есть итог по символу.
+
+calc_hedge_result / calc_net_loss (хедж по стеку) оставлены для тестов
+и сравнения; Hedge 3 считает по calc_side_result + calc_ratio_from_net_loss.
 
 Все функции чистые: без биржи и proxy, только числа.
 """
+
+
+def calc_side_result(
+    side: str,
+    cash: float,
+    qty: float,
+    bid: float,
+    ask: float,
+) -> float:
+    """
+    Реальный результат стороны символа при закрытии сейчас
+    (прибыль > 0, убыток < 0), по кэшфлоу:
+        шорт (Sell): cash - qty * ask    (откуп по ask)
+        лонг (Buy):  cash + qty * bid    (продажа по bid)
+    """
+    if side == "Sell":
+        return cash - qty * ask
+    if side == "Buy":
+        return cash + qty * bid
+    raise ValueError(f"Некорректная сторона позиции: {side}")
+
+
+def calc_ratio_from_net_loss(
+    net_loss: float,
+    balance: float,
+    max_loss_ratio: float,
+) -> float:
+    """
+    Требуемая доля защиты (0..1) по чистому убытку (убыток > 0):
+
+        защита = чистый убыток / (max_loss_ratio * balance)
+    """
+    if balance <= 0 or max_loss_ratio <= 0:
+        raise ValueError(
+            f"Ошибка расчета защиты: некорректный баланс или лимит "
+            f"(balance={balance}, max_loss_ratio={max_loss_ratio})"
+        )
+    loss_limit = max_loss_ratio * balance
+    return min(max(0.0, net_loss / loss_limit), 1.0)
 
 
 def calc_main_result(
