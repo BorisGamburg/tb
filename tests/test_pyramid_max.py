@@ -54,8 +54,7 @@ NO_SIGNAL = {
 class FakeProxy:
     def __init__(self):
         self.bid, self.ask = 100.49, 100.51
-        self.ha = {"15": NO_SIGNAL, "60": NO_SIGNAL, "5": NO_SIGNAL}
-        self.trend_color = "green"
+        self.ha = {"15": NO_SIGNAL, "60": NO_SIGNAL}
         self.bb = {"lower": 95.0, "upper": 115.0, "mid": 105.0}
         self.balance = 10_000.0
 
@@ -72,8 +71,6 @@ class FakeProxy:
         return self.balance
 
     def get_ha(self, symbol, tf):
-        if tf == "5":
-            return {"curr": {"color": self.trend_color}}
         return self.ha[tf]
 
     def get_atr_ohlc(self, symbol, tf, length=14):
@@ -124,7 +121,6 @@ CONFIG = {
                                           {"tf": "60", "bb": 0.5}]},
     "open_qty_pct": "1%", "open_step_pct": "1%",
     "step_atr_mult": 2.0, "tp_atr_mult": 10.0,
-    "build_trend_tf": "5",
     "pair_close_band_pct": "0.1%", "stack_close_band_pct": "0.3%",
     "two_levels_close_min_steps": 1.5, "min_pnl": 0.0, "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "stack": {"entries": []},
@@ -211,25 +207,20 @@ def start_stack(bot):
     bot.proxy.ha["60"] = NO_SIGNAL
 
 
-def test_extension_by_atr_step_and_trend_color(bot):
+def test_extension_by_atr_step(bot):
     start_stack(bot)                       # base 100.51, шаг 2.0
 
     bot.proxy.set_price(102.0)             # ask 102.01 < 102.51
     bot.strategy.resolve()
     assert len(bot.data.stack.entries) == 1
 
+    # Фильтра цвета нет: открывается только по цене
     bot.proxy.set_price(102.6)
-    bot.proxy.trend_color = "red"          # фильтр тренда
-    res = bot.strategy.resolve()
-    assert len(bot.data.stack.entries) == 1
-    assert "WAIT HA(5) RED" in res.status
-
-    bot.proxy.trend_color = "green"
     bot.strategy.resolve()
     assert prices(bot) == [100.51, 102.61]
 
 
-def test_collapse_full_pair_then_no_rearm_on_red(bot):
+def test_collapse_full_pair_then_reopen_by_price(bot):
     start_stack(bot)
     for p in (102.6, 104.7, 106.8):
         bot.proxy.set_price(p)
@@ -242,15 +233,14 @@ def test_collapse_full_pair_then_no_rearm_on_red(bot):
     assert len(bot.data.stack.entries) == 4
 
     # Откат в полосу пары: BE с комиссиями ~105.88, верх полосы ~105.98
-    bot.proxy.trend_color = "red"
     bot.proxy.set_price(105.95)
     res = bot.strategy.resolve()
     assert "COLLAPSE: FULL" in res.status
     assert prices(bot) == [100.51, 102.61]
 
-    # Свеча красная -> новый уровень не открывается
+    # Фильтра цвета нет: цена выше 102.61 + шаг -> уровень открывается снова
     bot.strategy.resolve()
-    assert prices(bot) == [100.51, 102.61]
+    assert len(bot.data.stack.entries) == 3
 
 
 def test_collapse_partial_on_gap(bot):
@@ -261,7 +251,6 @@ def test_collapse_partial_on_gap(bot):
     # 100.51, 102.61, 104.71, 106.81. Пара 104.71/106.81, BE ~105.88.
     # Гэп до 105.5: донор +0.79, верхний -1.31 -> частично.
     # BE стека ~103.7 далеко: закрытия по BE нет.
-    bot.proxy.trend_color = "red"
     bot.proxy.set_price(105.5)
     res = bot.strategy.resolve()
 
@@ -279,7 +268,6 @@ def test_take_profit_closes_all_and_finishes(bot):
     assert not bot.strategy.finished
 
     # TP = anchor 97.5 + 10 * ATR = 107.5
-    bot.proxy.trend_color = "red"
     bot.proxy.set_price(107.6)
     res = bot.strategy.resolve()
 
@@ -293,7 +281,6 @@ def test_reversal_closes_above_be(bot):
     bot.proxy.set_price(102.6)
     bot.strategy.resolve()
     bot.proxy.set_price(102.7)
-    bot.proxy.trend_color = "red"
     # Пробой вниз на stack_tf=15: HA_low prev1 выше prev2, цена ниже
     bot.proxy.ha["15"] = {
         "prev2": ha("green", 101.0, 103.0),
@@ -310,7 +297,6 @@ def test_be_close_two_levels_respects_two_levels_close_min_steps(bot):
     start_stack(bot)
     bot.proxy.set_price(102.6)
     bot.strategy.resolve()               # 100.51 / 102.61 = 1.05 шага
-    bot.proxy.trend_color = "red"
 
     be = bot.state.stack_mng.calculate_break_even_price("Buy", FEE)
     bot.proxy.set_price(be * 1.001 + 0.01)   # bid в полосе 0.3 % над BE

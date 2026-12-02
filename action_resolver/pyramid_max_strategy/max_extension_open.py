@@ -1,15 +1,13 @@
 from action_processor.action import Action, ActionCommand
 from action_resolver.resolve_result import ResolveResult
-from common.ha_trend_checker import HATrendChecker
 from action_resolver.pyramid_max_strategy.max_market import get_top_levels
 
 
 class MaxExtensionOpen:
-    """Расширение пирамиды (лонг, шорт зеркально):
-      - по цене: ask >= верхний уровень + шаг (шаг = step_atr_mult * ATR);
-      - фильтр тренда: живая HA-свеча build_trend_tf зелёная.
+    """Расширение пирамиды (лонг, шорт зеркально) только по цене:
+    ask >= верхний уровень + шаг (шаг = step_atr_mult * ATR).
     Отдельного REARM после сворачивания нет: уровень откроется по этому же
-    правилу, когда свеча станет зелёной.
+    правилу.
     """
 
     def __init__(self, state_store, app_ctx, action_service, market, get_qty):
@@ -18,14 +16,6 @@ class MaxExtensionOpen:
         self.action_service = action_service
         self.market = market
         self.get_qty = get_qty
-
-        data = state_store.data
-        self.ha_trend = HATrendChecker(
-            proxy_driver=app_ctx.proxy_driver,
-            symbol=data.symbol,
-            side=data.side,
-        )
-        self.trend_color = "green" if data.side == "Buy" else "red"
 
     def get_target_price(self) -> float | None:
         """Цена, при которой откроется следующее расширение (для статуса)."""
@@ -60,22 +50,13 @@ class MaxExtensionOpen:
         if not price_ok:
             return ResolveResult(False, f"EXT AT: {target:.6f}")
 
-        # Фильтр тренда: цвет спрашиваем, только если уровень можно ставить
-        color = self.ha_trend.get_color(data.build_trend_tf)
-        if color != self.trend_color:
-            return ResolveResult(
-                False,
-                f"EXT: WAIT HA({data.build_trend_tf}) {color.upper()}",
-            )
-
         qty = self.get_qty()
         if qty <= 0:
             return ResolveResult(False, "EXT: SKIPPED (QTY = 0)")
 
         self.app_ctx.logger.info(
             f"[EXTENSION] price={active_price} | target={target} "
-            f"| step={self.market.get_step()} | qty={qty} "
-            f"| ha({data.build_trend_tf})={color}"
+            f"| step={self.market.get_step()} | qty={qty}"
         )
 
         command = ActionCommand(

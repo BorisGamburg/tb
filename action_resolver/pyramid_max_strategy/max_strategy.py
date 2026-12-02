@@ -42,7 +42,6 @@ from action_resolver.pyramid_max_strategy.max_modes import (
 
 
 # Минут: на старших ТФ HA-свеча может долго оставаться «не того» цвета
-TREND_TF_WARN_ABOVE = 15
 
 
 class PyramidMaxStrategy(BaseStrategy):
@@ -302,7 +301,6 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Recovery step: {data.open_step_pct}%\n"
             f"Step: {data.step_atr_mult} ATR\n"
             f"TP: {data.tp_atr_mult} ATR от якоря\n"
-            f"Build trend TF: {data.build_trend_tf}\n"
             f"Pair close band: {data.pair_close_band_pct}%\n"
             f"Stack close band: {data.stack_close_band_pct}%\n"
             f"Min close steps: {data.two_levels_close_min_steps}\n"
@@ -321,14 +319,6 @@ class PyramidMaxStrategy(BaseStrategy):
                 f"⚠️ two_levels_close_min_steps={data.two_levels_close_min_steps} <= 1: два "
                 f"уровня на обычном шаге будут закрываться по BE, и стек "
                 f"может закрыться сразу после открытия второго уровня"
-            )
-
-        if int(data.build_trend_tf) > TREND_TF_WARN_ABOVE:
-            logger.warning(
-                f"⚠️ build_trend_tf={data.build_trend_tf}: на таймфреймах "
-                f"больше {TREND_TF_WARN_ABOVE} минут HA-свеча может долго "
-                f"оставаться «не того» цвета, и расширения будут сильно "
-                f"задерживаться"
             )
 
         if data.stack_close_band_pct <= data.pair_close_band_pct:

@@ -34,9 +34,6 @@ class MaxSchema(BaseModel):
     # Линия TP = tp_anchor + tp_atr_mult * ATR (лонг)
     tp_atr_mult: float = Field(gt=0)
 
-    # ТФ фильтра цвета HA для расширений
-    build_trend_tf: AllowedTimeframes
-
     # --- Закрытия ---
     # Полоса сворачивания над BE верхней пары (узкая)
     pair_close_band_pct: Pct
