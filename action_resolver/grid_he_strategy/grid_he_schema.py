@@ -10,14 +10,13 @@ class GridHETemplate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # TF входа по пробою HA и канала Боллинджера для фильтра входа.
-    # Этот же TF используется для выхода уровня по обратному пробою HA.
-    entry_tf_ha: AllowedTimeframes
+    # TF уровня: вход по пробою HA, фильтр Боллинджера, дистанция входа
+    # и выход уровня по обратному пробою HA.
+    tf: AllowedTimeframes
     # Фильтр Боллинджера на вход: 0 < x <= 1 (1 - фильтр выключен)
     # Sell: цена >= upper - x * (upper - lower)
     # Buy:  цена <= lower + x * (upper - lower)
     entry_bb_zone: float
-    entry_dist_tf_bbw: AllowedTimeframes
     entry_dist_multiplier_bbw: float
     qty_pct: Pct
 

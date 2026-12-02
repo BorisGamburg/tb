@@ -132,7 +132,7 @@ class EntryChecker:
         level = len(entries)
         tpl = self.map_mng.get_template_by_level(level)
 
-        distance_bbw_tf = tpl.entry_dist_tf_bbw
+        distance_bbw_tf = tpl.tf
         distance_bbw_multiplier = tpl.entry_dist_multiplier_bbw
 
         bb = self.bb_service.get_live(distance_bbw_tf)
@@ -213,7 +213,7 @@ class EntryChecker:
         level = len(entries)
         tpl = self.map_mng.get_template_by_level(level)
 
-        tf = tpl.entry_tf_ha
+        tf = tpl.tf
         zone = float(tpl.entry_bb_zone)
 
         # Цена, по которой будет выставлен входной ордер (как для пробоя HA)
