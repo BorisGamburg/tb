@@ -162,7 +162,7 @@ class Hedge3Strategy(BaseStrategy):
 
         # Сворачивание идёт через Unwinder, а не через команду действия
         if isinstance(mode_result, UnwindResult):
-            return self._process_unwind(mode_result, status_line)
+            return self._process_unwind(mode_result, status, status_line)
 
         # Преобразуем режим в команду действия
         action_command = transform(
@@ -177,11 +177,26 @@ class Hedge3Strategy(BaseStrategy):
     def _process_unwind(
         self,
         result: UnwindResult,
+        status,
         status_line: str,
     ) -> ResolveResult:
         if not result.found:
             # Безубыточного объёма нет: ждём следующего тика
             return ResolveResult(executed=False, status=status_line)
+
+        # Причина сворачивания: схема и защита (cur/req)
+        info = (
+            f" | {status.scheme_info}"
+            if status.scheme == "B" and status.scheme_info
+            else ""
+        )
+        self.app_ctx.logger.info(
+            f"[HEDGE UNWIND] scheme={status.scheme} | "
+            f"protection cur={status.protection_current * 100:.1f}% "
+            f"req={status.protection_required * 100:.1f}% | "
+            f"qty={result.qty} | price={result.price} | "
+            f"steps={result.steps}{info}"
+        )
 
         entries = self.state_store.stack_mng.data.entries
         try:
