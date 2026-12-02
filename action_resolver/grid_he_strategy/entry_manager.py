@@ -96,8 +96,26 @@ class EntryMng:
         )
 
         if entry_allowed:
+            level = len(self.state_store.stack_mng.data.entries)
             exec_result = self._execute_open(entry_check_result)
+            if exec_result is not None and exec_result.executed:
+                self._reset_tf_after_entry(level)
         else:
             exec_result = None
 
         return exec_result, entry_check_result
+
+    def _reset_tf_after_entry(self, level: int) -> None:
+        """После входа на уровне level переписывает tf его шаблона на
+        tf_after_entry и сохраняет конфиг."""
+        tpl = self.map_mng.get_template_by_level(level)
+        old_tf = tpl.tf
+        new_tf = tpl.tf_after_entry
+        if old_tf == new_tf:
+            return
+
+        tpl.tf = new_tf
+        self.state_store.save()
+        self.app_ctx.logger.info(
+            f"[TF RESET] level={level} tf {old_tf} -> {new_tf}"
+        )
