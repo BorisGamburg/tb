@@ -59,9 +59,25 @@ class Hedge3Strategy(BaseStrategy):
         self._log_parameters()
 
     def _log_parameters(self) -> None:
+        data = self.state_store.data
+        start_tf = data.start_tf if data.start_tf is not None else "N/A"
         self.app_ctx.logger.info(
-            f"Symbol: {self.state_store.data.symbol} | "
-            f"Side: {self.state_store.data.side}"
+            f"ЗАГРУЖЕННЫЕ ПАРАМЕТРЫ\n"
+            f"Symbol: {data.symbol}\n"
+            f"Side: {data.side}\n"
+            f"Strategy: {data.strategy}\n"
+            f"Hedge step: {data.hedge_step_pct}%\n"
+            f"Hedge qty: {data.hedge_qty_pct}%\n"
+            f"Profit tolerance: {data.profit_tolerance_pct}%\n"
+            f"Loss tolerance: {data.loss_tolerance_pct}%\n"
+            f"Protect max loss: {data.protect_max_loss_pct}%\n"
+            f"Main cashflow since: {data.main_cashflow_since}\n"
+            f"Build trend TF: {data.build_trend_tf}\n"
+            f"Start TF: {start_tf}\n"
+            f"Recovery enabled: {data.recovery_enabled}\n"
+            f"Recovery TF: {data.recovery_timeframe}\n"
+            f"Sleep interval: {data.sleep_interval}\n"
+            f"Order notifications: {data.order_notifications_enabled}\n"
         )
 
     def _check_recovery(self) -> tuple[bool, ActionCommand]:
