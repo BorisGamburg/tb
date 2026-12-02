@@ -1,12 +1,12 @@
 """Сигнал открытия Base в pyramid_max.
 
-Три условия по трём HA-свечам get_ha (prev2, prev1 - закрытые, curr - живая),
+Два условия по HA-свечам get_ha (prev2, prev1 - закрытые, curr - живая),
 все на ТФ текущей ступени лесенки (лонг, шорт зеркально):
   1. пробой из pyramid_2: HA_high prev1 ниже HA_high prev2 (откат) и цена
      выше HA_high prev1;
-  2. смена цвета: одна из закрытых свечей красная, живая - зелёная;
-  3. Боллинджер: цена ниже lower + bb * (upper - lower) живого канала
+  2. Боллинджер: цена ниже lower + bb * (upper - lower) живого канала
      (bb текущей ступени; bb = 1 - фильтр выключен).
+Якорь TP по-прежнему считается по трём свечам (prev2, prev1, curr).
 
 Интерфейс как у HAReversalSignal из pyramid_2 (is_entry(tf, side, price)
 -> результат с полем ok), поэтому сигнал подходит для PyrHaBreakoutOpener
@@ -74,17 +74,7 @@ class MaxBaseSignal:
         if not (pullback and breakout):
             return result(False, "NO BREAKOUT", level=level)
 
-        # 2. Смена цвета: одна из закрытых против нас, живая - по нам
-        against, along = ("red", "green") if side == "Buy" else ("green", "red")
-        closed_colors = (prev2["color"], prev1["color"])
-        if against not in closed_colors or curr["color"] != along:
-            return result(
-                False,
-                f"NO COLOR CHANGE ({prev2['color']}/{prev1['color']}"
-                f"/{curr['color']})",
-            )
-
-        # 3. Положение в канале Боллинджера
+        # 2. Положение в канале Боллинджера
         bb_limit = float(self.tf_set.bb)
         if bb_limit < 1:
             bb = self.bb_service.get_live(tf)

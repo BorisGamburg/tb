@@ -38,7 +38,7 @@ def ha(color, low, high):
             "HA_open": 0, "HA_close": 0, "start": 0}
 
 
-# Сигнал Base (лонг): откат (HA_high prev1 < prev2), смена цвета, пробой
+# Сигнал Base (лонг): откат (HA_high prev1 < prev2), пробой
 BUY_SIGNAL = {
     "prev2": ha("red", 98.0, 101.0),
     "prev1": ha("red", 97.5, 100.0),
@@ -175,16 +175,16 @@ def test_base_opens_on_signal_and_records_tf_and_anchor(bot):
     assert bot.data.tp_anchor == 97.5         # min HA_low трёх свечей
 
 
-def test_base_blocked_without_color_change(bot):
+def test_base_opens_without_color_change(bot):
+    # Смена цвета больше не требуется: все свечи зелёные, Base открывается
     signal = dict(BUY_SIGNAL)
     signal["prev2"] = ha("green", 98.0, 101.0)
     signal["prev1"] = ha("green", 97.5, 100.0)
     bot.proxy.ha["15"] = signal
 
-    res = bot.strategy.resolve()
+    bot.strategy.resolve()
 
-    assert bot.data.stack.entries == []
-    assert "NO COLOR CHANGE" in res.status
+    assert len(bot.data.stack.entries) == 1
 
 
 def test_base_blocked_by_bollinger(bot):

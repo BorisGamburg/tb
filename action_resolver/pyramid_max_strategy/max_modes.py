@@ -3,7 +3,7 @@ from common.recovery.tf_advance import advance_entry_tf
 
 
 class MaxEmptyMode:
-    """Пустой стек: ждём сигнал Base (пробой + смена цвета + Боллинджер)."""
+    """Пустой стек: ждём сигнал Base (пробой с откатом + Боллинджер)."""
 
     def __init__(self, state_store, app_ctx, base_opener, get_qty):
         self.state_store = state_store
