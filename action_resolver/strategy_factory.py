@@ -98,6 +98,46 @@ class StrategyFactory:
             return state_store, strategy, trading_info
 
         # =========================================================
+        # --- СТРАТЕГИЯ: grid_he ---
+        # =========================================================
+        if strategy_name == "grid_he":
+            from action_resolver.grid_he_strategy.grid_he_schema import GridHESchema
+            from action_resolver.grid_he_strategy.grid_he_map_mng import GridHEMapMng
+            from action_resolver.grid_he_strategy.grid_he_strategy import GridHEStrategy
+
+            # Валидируем данные через Pydantic
+            config_data = GridHESchema.model_validate(parsed_data)
+
+            trading_info = cls._load_trading_info(
+                symbol=config_data.symbol,
+                proxy_driver=app_ctx.proxy_driver,
+            )
+
+            # Создаем State
+            state_store = State(config_file=config_file, config_data=config_data, logger=app_ctx.logger)
+
+            # Создаем менеджер карты и передаем его в State
+            map_mng = GridHEMapMng(
+                symbol=config_data.symbol,
+                side=config_data.side,
+                templates=config_data.templates,
+                stack=config_data.stack,
+                proxy_driver=app_ctx.proxy_driver,
+                logger=app_ctx.logger,
+            )
+            state_store.map_mng = map_mng
+
+            # Создаем объект стратегии
+            strategy = GridHEStrategy(
+                state_store=state_store,
+                map_mng=map_mng,
+                app_ctx=app_ctx,
+                trading_info=trading_info,
+            )
+
+            return state_store, strategy, trading_info
+
+        # =========================================================
         # --- СТРАТЕГИЯ 2: hedge_2 ---
         # =========================================================
         if strategy_name == "hedge_2":
