@@ -3,12 +3,11 @@ from common.recovery.ha_breakout_opener import PyrHaBreakoutOpener
 
 class MaxBaseOpener(PyrHaBreakoutOpener):
     """PyrHaBreakoutOpener, который после открытия Base начинает новую
-    пирамиду: stack_tf = ТФ, на котором открыта Base, фронт пирамиды =
-    цена Base.
+    пирамиду: фронт пирамиды = цена Base.
 
-    Используется и при пустом стеке, и общим BaseOpen для новой Base в
-    RECOVERY. Лесенку BaseOpen/EmptyMode сдвигают уже после open(),
-    поэтому здесь tf_set.tf - ещё ТФ Base.
+    Используется и при пустом стеке, и в RECOVERY. tf_set - лесенка
+    tf_ladder: сигнал на ступени index. Сдвиг лесенки после открытия
+    (ТФ пирамиды становится ступенью Base) делает вызывающий код.
     """
 
     def open(
@@ -30,11 +29,9 @@ class MaxBaseOpener(PyrHaBreakoutOpener):
 
         # Учёт добавляет открытый уровень в конец стека: это и есть Base
         # с фактической ценой исполнения.
-        data.stack_tf = self.tf_set.tf
         data.pyramid_front_price = data.stack.entries[-1].price
         self.state_store.save()
 
         self.app_ctx.logger.info(
-            f"[BASE] stack_tf={data.stack_tf} "
-            f"| front={data.pyramid_front_price}"
+            f"[BASE] tf={self.tf_set.tf} | front={data.pyramid_front_price}"
         )

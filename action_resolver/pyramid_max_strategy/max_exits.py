@@ -3,8 +3,8 @@
 - TP и разворот на промежуточной ступени закрывают все уровни в плюсе,
   кроме самого прибыльного (Base). Base остаётся, пирамида строится
   дальше.
-- Разворот на промежуточной ступени переводит ТФ пирамиды (stack_tf) на
-  следующую ступень recovery_tf.
+- Разворот на промежуточной ступени сдвигает лесенку tf_ladder: ТФ
+  пирамиды (ступень index - 1) переходит на следующую ступень.
 - Разворот на последней ступени заканчивает пирамиду: один ордер на все
   уровни в плюсе и на столько убыточных, сколько они покрывают (итог >= 0,
   убыточные от самых убыточных, допускается частичное закрытие). После
@@ -197,8 +197,8 @@ class MaxReversal:
     """Пробой HA против позиции на ТФ пирамиды (зеркально пробою входа из
     pyramid_2).
 
-    Промежуточная ступень recovery_tf: закрыть уровни в плюсе кроме самого
-    прибыльного и перейти на следующую ступень. Если в плюсе только самый
+    Промежуточная ступень: закрыть уровни в плюсе кроме самого прибыльного
+    и сдвинуть лесенку (ТФ пирамиды - следующая ступень). Если в плюсе только самый
     прибыльный - ничего (защита от каскада: сразу после перехода сигнал
     старшего ТФ может быть уже активен).
 
@@ -259,14 +259,11 @@ class MaxReversal:
         if close_result.executed and not any(
             lv in data.stack.entries for lv in levels
         ):
-            new_tf = self.market.escalate_stack_tf()
-            if new_tf is not None:
-                self.state_store.save()
-                self.app_ctx.logger.info(
-                    f"[ESCALATE] stack_tf {tf} -> {new_tf}"
-                )
+            if self.market.advance_ladder("REVERSAL"):
+                new_tf = self.market.get_stack_tf()
+                self.app_ctx.logger.info(f"[ESCALATE] tf {tf} -> {new_tf}")
                 return ResolveResult(
-                    True, f"{close_result.status} | stack_tf -> {new_tf}"
+                    True, f"{close_result.status} | tf -> {new_tf}"
                 )
 
         return close_result

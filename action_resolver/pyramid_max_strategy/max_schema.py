@@ -4,8 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from action_processor.state.pct import Pct
 from action_processor.state.stack_schema import StackData
-from action_processor.state.types import AllowedTimeframes
-from common.timeframe.timeframe_set import TimeframeSet
+from action_resolver.pyramid_max_strategy.max_tf_ladder import TfLadder
 
 
 class MaxSchema(BaseModel):
@@ -23,17 +22,17 @@ class MaxSchema(BaseModel):
     side: Literal["Buy", "Sell"]
     strategy: str
 
-    # Лесенка ТФ для Base (пустой стек и новая Base в RECOVERY) и ступени
-    # ТФ пирамиды. bb ступени - фильтр положения цены в канале Боллинджера
-    # (1 - выкл.).
-    recovery_tf: TimeframeSet
+    # Лесенка ТФ с одним указателем: новая Base - ступень index, пирамида -
+    # ступень index - 1 (см. max_tf_ladder.py). bb ступени - фильтр
+    # положения цены в канале Боллинджера (1 - выкл.).
+    tf_ladder: TfLadder
 
     # Объём уровня, % баланса
     open_qty_pct: Pct
 
     # --- Пирамида ---
-    # Шаг = step_atr_mult * ATR: для расширений ATR(stack_tf), для новой
-    # Base в RECOVERY - ATR(ТФ текущей ступени recovery_tf)
+    # Шаг = step_atr_mult * ATR: для расширений ATR(ТФ пирамиды), для
+    # новой Base в RECOVERY - ATR(ТФ новой Base)
     step_atr_mult: float = Field(gt=0)
     # TP: цена дошла до цели следующего расширения, а в плюсе уже столько
     # уровней кроме самого прибыльного -> закрыть их вместо расширения
@@ -49,8 +48,6 @@ class MaxSchema(BaseModel):
     order_notifications_enabled: bool
 
     # --- Состояние (пишет стратегия) ---
-    # ТФ пирамиды: ТФ Base, после разворота - следующая ступень recovery_tf
-    stack_tf: Optional[AllowedTimeframes]
     # Фронт пирамиды: цена последнего открытого уровня (Base или
     # расширения). Цель следующего расширения = фронт + шаг (лонг)
     pyramid_front_price: Optional[float]

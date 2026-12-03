@@ -1,17 +1,22 @@
 from action_resolver.resolve_result import ResolveResult
-from common.recovery.tf_advance import advance_entry_tf
 
 
 class MaxEmptyMode:
     """Пустой стек: ждём сигнал Base (пробой с откатом + Боллинджер)."""
 
-    def __init__(self, state_store, app_ctx, base_opener, get_qty):
+    def __init__(self, state_store, app_ctx, market, base_opener, get_qty):
         self.state_store = state_store
         self.app_ctx = app_ctx
+        self.market = market
         self.base_opener = base_opener
         self.get_qty = get_qty
 
     def resolve(self) -> ResolveResult:
+        # Пустой стек при исчерпанной лесенке отсекается при старте;
+        # здесь - только защита.
+        if self.state_store.data.tf_ladder.exhausted:
+            return ResolveResult(False, "BASE: LADDER EXHAUSTED")
+
         if not self.base_opener.has_signal():
             signal = self.base_opener.ha_signal.last_result
             reason = signal.reason if signal else "NO SIGNAL"
@@ -27,11 +32,9 @@ class MaxEmptyMode:
 
         result = self.base_opener.open(qty, "BASE (EMPTY STACK)")
 
-        # Открыта Base -> следующая ступень лесенки
+        # Открыта Base -> пирамида на её ступени, новая Base - следующая
         if result.executed:
-            advance_entry_tf(
-                self.state_store, self.app_ctx, self.base_opener.tf_set
-            )
+            self.market.advance_ladder("BASE (EMPTY STACK)")
 
         return result
 

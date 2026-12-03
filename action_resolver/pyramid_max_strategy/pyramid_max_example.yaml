@@ -2,9 +2,11 @@ symbol: ARIAUSDT
 side: Buy
 strategy: pyramid_max
 
-# Лесенка ТФ для Base. bb - фильтр положения цены в канале Боллинджера:
-# 0.5 - нижняя половина канала (лонг), 1 - фильтр выключен.
-recovery_tf:
+# Лесенка ТФ: новая Base ищется на ступени index, пирамида работает на
+# ступени index - 1. Base и разворот сдвигают index на 1 (до «за концом»).
+# bb - фильтр положения цены в канале Боллинджера: 0.5 - нижняя половина
+# канала (лонг), 1 - фильтр выключен.
+tf_ladder:
     index: 0
     steps:
         - tf: '15'
@@ -18,7 +20,7 @@ recovery_tf:
 
 open_qty_pct: 1.0%          # объём уровня, % баланса
 
-step_atr_mult: 2.0          # шаг в ATR: расширения - stack_tf, новая Base - ТФ ступени
+step_atr_mult: 2.0          # шаг в ATR: расширения - ТФ пирамиды, новая Base - её ТФ
 take_profit_levels: 5       # TP: столько уровней в плюсе кроме Base
 
 max_stack_pct_of_balance: 30.0%        # авария: стек дороже этого % баланса
@@ -27,7 +29,6 @@ sleep_interval: 5.0
 order_notifications_enabled: false
 
 # Состояние (пишет стратегия)
-stack_tf: null
 pyramid_front_price: null
 stack:
     entries: []

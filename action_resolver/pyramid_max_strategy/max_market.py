@@ -1,5 +1,5 @@
-"""Рыночные величины pyramid_max: ATR, шаг, фронт пирамиды, лесенка ТФ
-пирамиды, BE произвольного набора уровней."""
+"""Рыночные величины pyramid_max: ATR, шаг, фронт пирамиды, сдвиг лесенки
+ТФ, BE произвольного набора уровней."""
 from math import fsum, isfinite
 
 
@@ -80,36 +80,29 @@ def without_most_profitable(levels, side: str):
 
 class MaxMarket:
     """ATR и шаг по ТФ пирамиды с кэшем на один шаг бота, фронт пирамиды
-    и переход ТФ пирамиды по ступеням recovery_tf."""
+    и сдвиг лесенки tf_ladder (ТФ пирамиды = ступень index - 1)."""
 
     def __init__(self, state_store, app_ctx):
         self.state_store = state_store
         self.app_ctx = app_ctx
         self._atr_cache: dict[str, float] = {}
-        self._warned_no_stack_tf = False
         self._warned_no_front = False
 
     def begin_tick(self) -> None:
         self._atr_cache.clear()
 
     def get_stack_tf(self) -> str:
-        """ТФ пирамиды. Если не записан (стек от старого состояния),
-        берётся первая ступень лесенки с предупреждением."""
-        data = self.state_store.data
-        if data.stack_tf is not None:
-            return data.stack_tf
-
-        tf = data.recovery_tf.steps[0].tf
-        if not self._warned_no_stack_tf:
-            self.app_ctx.logger.warning(
-                f"stack_tf не задан, используется первая ступень "
-                f"recovery_tf: {tf}"
+        """ТФ пирамиды: ступень tf_ladder.index - 1."""
+        tf = self.state_store.data.tf_ladder.pyramid_tf
+        if tf is None:
+            raise RuntimeError(
+                "ТФ пирамиды не определён: tf_ladder.index = 0 при "
+                "непустом стеке"
             )
-            self._warned_no_stack_tf = True
         return tf
 
     def get_atr(self, tf: str | None = None) -> float:
-        """ATR последней закрытой свечи tf (по умолчанию stack_tf)."""
+        """ATR последней закрытой свечи tf (по умолчанию ТФ пирамиды)."""
         data = self.state_store.data
         tf = tf or self.get_stack_tf()
 
@@ -132,7 +125,7 @@ class MaxMarket:
         return atr
 
     def get_step(self) -> float:
-        """Шаг расширений в цене: step_atr_mult * ATR(stack_tf)."""
+        """Шаг расширений в цене: step_atr_mult * ATR(ТФ пирамиды)."""
         return self.state_store.data.step_atr_mult * self.get_atr()
 
     def get_front_price(self) -> float | None:
@@ -155,36 +148,24 @@ class MaxMarket:
             self._warned_no_front = True
         return level.price
 
-    def _stack_tf_index(self) -> int | None:
-        """Индекс ТФ пирамиды в recovery_tf. None - такого ТФ в лесенке
-        нет (конфиг изменён вручную)."""
-        tf = self.get_stack_tf()
-        steps = self.state_store.data.recovery_tf.steps
-        for index, step in enumerate(steps):
-            if step.tf == tf:
-                return index
-        return None
-
     def is_last_stack_tf(self) -> bool:
-        """ТФ пирамиды - последняя ступень recovery_tf: разворот на нём
-        заканчивает пирамиду."""
-        steps = self.state_store.data.recovery_tf.steps
-        return self._stack_tf_index() == len(steps) - 1
+        """Пирамида на последней ступени: разворот её заканчивает."""
+        return self.state_store.data.tf_ladder.pyramid_on_last_step
 
-    def escalate_stack_tf(self) -> str | None:
-        """ТФ пирамиды -> следующая ступень recovery_tf. Возвращает новый
-        ТФ или None, если перейти некуда."""
-        data = self.state_store.data
-        index = self._stack_tf_index()
-        if index is None:
-            self.app_ctx.logger.warning(
-                f"stack_tf={self.get_stack_tf()} нет в recovery_tf: "
-                f"ТФ пирамиды не меняется"
-            )
-            return None
-        if index >= len(data.recovery_tf.steps) - 1:
-            return None
+    def advance_ladder(self, reason: str) -> bool:
+        """tf_ladder.index + 1 (после Base или промежуточного разворота),
+        сохранение и лог. False - лесенка уже исчерпана."""
+        ladder = self.state_store.data.tf_ladder
+        old_index = ladder.index
+        if not ladder.advance():
+            return False
 
-        data.stack_tf = data.recovery_tf.steps[index + 1].tf
         self._atr_cache.clear()
-        return data.stack_tf
+        self.state_store.save()
+
+        base = "исчерпана" if ladder.exhausted else ladder.tf
+        self.app_ctx.logger.info(
+            f"[LADDER] {reason} | index {old_index} -> {ladder.index} "
+            f"| пирамида: {ladder.pyramid_tf} | новая Base: {base}"
+        )
+        return True

@@ -2,13 +2,15 @@
 
 Копия логики общего common/recovery/base_open.py (common не меняется),
 но дистанция до уровней стека - ATR-шаг, как у расширений:
-step_atr_mult * ATR(ТФ текущей ступени recovery_tf), а не процент.
+step_atr_mult * ATR(ТФ новой Base), а не процент.
 
-Порядок проверок: сигнал -> новая Base -> дистанция -> qty, затем
-открытие уровня как Base и сдвиг лесенки.
+Порядок проверок: сигнал -> новая Base -> дистанция -> qty. Затем:
+- лесенка не исчерпана: открыть Base, лесенка + 1; если Base открыта на
+  последней ступени - предупреждение в лог и Telegram;
+- лесенка исчерпана: Base не открывается, ladder_exhausted = True,
+  сообщение в Telegram, стратегия останавливает бота.
 """
 from action_resolver.resolve_result import ResolveResult
-from common.recovery.tf_advance import advance_entry_tf
 
 
 class MaxRecoveryBase:
@@ -19,15 +21,17 @@ class MaxRecoveryBase:
         self.market = market
         self.get_qty = get_qty
         self.base_opener = base_opener
+        self.ladder_exhausted = False
 
     def get_step(self) -> float:
-        """Дистанция новой Base: step_atr_mult * ATR(ТФ ступени лесенки)."""
+        """Дистанция новой Base: step_atr_mult * ATR(ТФ новой Base)."""
         data = self.state_store.data
-        tf = self.base_opener.tf_set.tf
-        return data.step_atr_mult * self.market.get_atr(tf)
+        return data.step_atr_mult * self.market.get_atr(data.tf_ladder.tf)
 
     def process(self) -> ResolveResult:
-        # Сигнал на текущей ступени лесенки
+        data = self.state_store.data
+
+        # Сигнал на ступени новой Base
         if not self.base_opener.has_signal():
             signal = self.base_opener.ha_signal.last_result
             reason = signal.reason if signal else "NO SIGNAL"
@@ -53,15 +57,42 @@ class MaxRecoveryBase:
         if qty <= 0:
             return ResolveResult(False, "BASE: SKIPPED (QTY = 0)")
 
+        # Все проверки пройдены, а ступеней больше нет -> остановка
+        if data.tf_ladder.exhausted:
+            return self._stop_ladder_exhausted(active_price)
+
+        on_last_step = data.tf_ladder.index == len(data.tf_ladder.steps) - 1
         result = self.base_opener.open(qty, "NEW BASE")
 
-        # Открыта Base -> следующая ступень лесенки
         if result.executed:
-            advance_entry_tf(
-                self.state_store, self.app_ctx, self.base_opener.tf_set
-            )
+            self.market.advance_ladder("NEW BASE (RECOVERY)")
+            if on_last_step:
+                self._notify_last_step()
 
         return result
+
+    def _notify_last_step(self) -> None:
+        data = self.state_store.data
+        msg = (
+            f"{data.symbol} | {data.side} | Base "
+            f"{data.pyramid_front_price} открыта в RECOVERY на последней "
+            f"ступени лесенки ({data.tf_ladder.pyramid_tf}). Следующий "
+            f"сигнал новой Base в RECOVERY остановит бота."
+        )
+        self.app_ctx.logger.warning(f"[LADDER] {msg}")
+        self.app_ctx.telegram.send_telegram_message(msg)
+
+    def _stop_ladder_exhausted(self, price: float) -> ResolveResult:
+        data = self.state_store.data
+        msg = (
+            f"{data.symbol} | {data.side} | Лесенка ТФ исчерпана: сигнал "
+            f"новой Base в RECOVERY на {data.tf_ladder.tf} по {price}, "
+            f"Base не открыта. Бот остановлен."
+        )
+        self.app_ctx.logger.warning(f"[LADDER] {msg}")
+        self.app_ctx.telegram.send_telegram_message(msg)
+        self.ladder_exhausted = True
+        return ResolveResult(False, "BASE: LADDER EXHAUSTED -> STOP")
 
     def _find_too_close(self, price: float, step: float):
         for level in self.state_store.data.stack.entries:

@@ -4,12 +4,15 @@
 Режимы: EMPTY (стек пуст), PROFIT (есть уровни в плюсе), RECOVERY (в плюсе
 ни одного уровня).
 
+Лесенка tf_ladder с одним указателем: новая Base ищется на ступени index,
+пирамида работает на ступени index - 1. Base и промежуточный разворот
+сдвигают index на 1.
+
 Пирамида строится от фронта (последнего открытого уровня). TP (по числу
 уровней в плюсе) и разворот на промежуточной ступени закрывают уровни в
-плюсе, кроме самого прибыльного (Base); разворот при этом переводит ТФ
-пирамиды на следующую ступень recovery_tf. Разворот на последней ступени -
-финальная свёртка (прибыльные + покрываемые ими убыточные), после неё бот
-останавливается.
+плюсе, кроме самого прибыльного (Base). Разворот на последней ступени -
+финальная свёртка (прибыльные + покрываемые ими убыточные) и остановка.
+Сигнал новой Base в RECOVERY при исчерпанной лесенке - тоже остановка.
 """
 from action_resolver.base_strategy import BaseStrategy
 from action_processor.action_service import ActionService
@@ -74,23 +77,26 @@ class PyramidMaxStrategy(BaseStrategy):
         )
         self.market = MaxMarket(state_store, app_ctx)
 
-        # Base: один opener на EMPTY и RECOVERY (лесенка recovery_tf)
+        self._check_startup_state()
+
+        # Base: один opener на EMPTY и RECOVERY (сигнал на ступени index)
         self.base_signal = MaxBaseSignal(
             proxy_driver=app_ctx.proxy_driver,
             symbol=data.symbol,
-            tf_set=data.recovery_tf,
+            tf_set=data.tf_ladder,
         )
         self.base_opener = MaxBaseOpener(
             state_store=state_store,
             app_ctx=app_ctx,
             action_service=self.action_service,
             ha_signal=self.base_signal,
-            tf_set=data.recovery_tf,
+            tf_set=data.tf_ladder,
         )
 
         self.empty_mode = MaxEmptyMode(
             state_store=state_store,
             app_ctx=app_ctx,
+            market=self.market,
             base_opener=self.base_opener,
             get_qty=self.get_qty,
         )
@@ -119,7 +125,7 @@ class PyramidMaxStrategy(BaseStrategy):
         )
 
         # RECOVERY: только новая Base за всеми уровнями, дистанция -
-        # ATR-шаг ТФ ступени лесенки. Компенсации и REARM нет.
+        # ATR-шаг ТФ новой Base. Компенсации и REARM нет.
         self.recovery_base = MaxRecoveryBase(
             state_store=state_store,
             app_ctx=app_ctx,
@@ -129,6 +135,22 @@ class PyramidMaxStrategy(BaseStrategy):
         )
 
         self._log_parameters()
+
+    def _check_startup_state(self) -> None:
+        """Противоречивое состояние лесенки - ошибка при старте."""
+        data = self.state_store.data
+        ladder = data.tf_ladder
+        if data.stack.entries and ladder.index == 0:
+            raise ValueError(
+                "tf_ladder.index = 0 при непустом стеке: ТФ пирамиды "
+                "(ступень index - 1) не определён. Укажите index = ступень "
+                "пирамиды + 1."
+            )
+        if not data.stack.entries and ladder.exhausted:
+            raise ValueError(
+                f"tf_ladder.index = {ladder.index} (за концом лесенки) при "
+                f"пустом стеке: Base искать негде."
+            )
 
     def get_qty(self) -> float:
         _, qty = self.qty_calculator.calculate()
@@ -164,6 +186,10 @@ class PyramidMaxStrategy(BaseStrategy):
             self.app_ctx.logger.info(
                 f"[PYRAMID DONE] {result.status} | бот останавливается"
             )
+            self.finished = True
+
+        # Сигнал новой Base в RECOVERY при исчерпанной лесенке -> стоп
+        if self.recovery_base.ladder_exhausted:
             self.finished = True
 
         return ResolveResult(
@@ -217,8 +243,8 @@ class PyramidMaxStrategy(BaseStrategy):
 
         if mode == EMPTY_MODE:
             status += "MODE: ⚪ EMPTY | "
-            status += f"HA({data.recovery_tf.tf}) "
-            status += f"BB({data.recovery_tf.bb:g}) | "
+            status += f"HA({data.tf_ladder.tf}) "
+            status += f"BB({data.tf_ladder.bb:g}) | "
             return (status + mode_status).rstrip(" |")
 
         in_profit = len(self.closer.get_levels(current_price))
@@ -228,8 +254,8 @@ class PyramidMaxStrategy(BaseStrategy):
             status += "MODE: 🟢 PROFIT | "
         else:
             status += "MODE: 🔴 RECOVERY | "
-            status += f"HA({data.recovery_tf.tf}) "
-            status += f"BB({data.recovery_tf.bb:g}) | "
+            status += f"HA({data.tf_ladder.tf}) "
+            status += f"BB({data.tf_ladder.bb:g}) | "
 
         status += f"LEVELS: {total} (in profit {in_profit}) | "
 
@@ -247,20 +273,23 @@ class PyramidMaxStrategy(BaseStrategy):
 
     def _log_parameters(self) -> None:
         data = self.state_store.data
+        ladder = data.tf_ladder
         steps = ", ".join(
-            f"{step.tf}(bb={step.bb:g})" for step in data.recovery_tf.steps
+            f"{step.tf}(bb={step.bb:g})" for step in ladder.steps
         )
+        base_tf = "исчерпана" if ladder.exhausted else ladder.tf
         self.app_ctx.logger.info(
             f"ЗАГРУЖЕННЫЕ ПАРАМЕТРЫ\n"
             f"Symbol: {data.symbol}\n"
             f"Side: {data.side}\n"
             f"Strategy: {data.strategy}\n"
-            f"Recovery TF: {steps} | текущая: {data.recovery_tf.tf}\n"
+            f"TF ladder: {steps} | index: {ladder.index}\n"
+            f"Пирамида TF: {ladder.pyramid_tf} | новая Base TF: {base_tf}\n"
             f"Open qty: {data.open_qty_pct}% of balance\n"
-            f"Step: {data.step_atr_mult} ATR (расширения: stack_tf, "
-            f"новая Base: ТФ ступени)\n"
+            f"Step: {data.step_atr_mult} ATR (расширения: ТФ пирамиды, "
+            f"новая Base: её ТФ)\n"
             f"TP: {data.take_profit_levels} уровней в плюсе кроме Base\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
-            f"Stack TF: {data.stack_tf} | Front: {data.pyramid_front_price}\n"
+            f"Front: {data.pyramid_front_price}\n"
             f"Sleep interval: {data.sleep_interval}\n"
         )

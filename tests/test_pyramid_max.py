@@ -112,16 +112,24 @@ class FakeActionService:
         return res
 
 
+class FakeTelegram:
+    def __init__(self):
+        self.messages = []
+
+    def send_telegram_message(self, msg):
+        self.messages.append(msg)
+
+
 CONFIG = {
     "symbol": "TESTUSDT", "side": "Buy", "strategy": "pyramid_max",
-    "recovery_tf": {"index": 0, "steps": [{"tf": "15", "bb": 0.5},
+    "tf_ladder": {"index": 0, "steps": [{"tf": "15", "bb": 0.5},
                                           {"tf": "60", "bb": 0.5},
                                           {"tf": "240", "bb": 0.5}]},
     "open_qty_pct": "1%",
     "step_atr_mult": 2.0, "take_profit_levels": 2,
     "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "order_notifications_enabled": False,
-    "stack_tf": None, "pyramid_front_price": None,
+    "pyramid_front_price": None,
     "stack": {"entries": []},
 }
 
@@ -134,15 +142,17 @@ def bot(tmp_path, monkeypatch):
 
     logger = logging.getLogger("test_pyramid_max")
     proxy = FakeProxy()
+    telegram = FakeTelegram()
     app_ctx = NS(proxy_driver=proxy, logger=logger,
-                 price_service=MarketService(proxy))
+                 price_service=MarketService(proxy), telegram=telegram)
     data = MaxSchema.model_validate(yaml.safe_load(cfg.read_text()))
     state = State(config_file=cfg, config_data=data, logger=logger)
     ti = TradingInfo(symbol="TESTUSDT", qty_step=0.1, min_qty=0.1,
                      fee_taker=FEE)
     strategy = max_strategy.PyramidMaxStrategy(state, app_ctx, ti)
     return NS(strategy=strategy, proxy=proxy, state=state, data=data,
-              orders=strategy.action_service.execution.orders)
+              orders=strategy.action_service.execution.orders,
+              telegram=telegram.messages)
 
 
 def prices(bot):
@@ -165,8 +175,9 @@ def test_base_opens_on_signal_and_records_tf_and_front(bot):
     bot.strategy.resolve()
 
     assert prices(bot) == [100.51]
-    assert bot.data.stack_tf == "15"          # ТФ Base, не следующей ступени
-    assert bot.data.recovery_tf.tf == "60"    # лесенка сдвинулась
+    assert bot.data.tf_ladder.index == 1
+    assert bot.data.tf_ladder.pyramid_tf == "15"   # пирамида на ступени Base
+    assert bot.data.tf_ladder.tf == "60"           # новая Base - следующая
     assert bot.data.pyramid_front_price == pytest.approx(100.51)
 
 
@@ -191,7 +202,7 @@ def test_base_blocked_by_bollinger(bot):
     assert bot.data.stack.entries == []
     assert "BB FILTER" in res.status
 
-    bot.data.recovery_tf.steps[0].bb = 1.0  # фильтр выключен
+    bot.data.tf_ladder.steps[0].bb = 1.0  # фильтр выключен
     bot.strategy.resolve()
     assert len(bot.data.stack.entries) == 1
 
@@ -200,7 +211,8 @@ def test_base_blocked_by_bollinger(bot):
 
 
 @pytest.mark.parametrize("field", ["open_step_pct", "tp_atr_mult",
-                                   "tp_anchor"])
+                                   "tp_anchor", "stack_tf",
+                                   "recovery_tf"])
 def test_obsolete_config_field_is_error(field):
     """Устаревшее поле в конфиге - ошибка загрузки, а не тихий отброс."""
     cfg = dict(CONFIG)
@@ -280,7 +292,7 @@ def test_front_fallback_for_old_state(bot):
     """Стек от старого состояния без фронта: фронт = самый прибыльный."""
     add_level(bot, 106.0)
     add_level(bot, 100.51)
-    bot.data.stack_tf = "15"
+    bot.data.tf_ladder.index = 1           # пирамида на 15
     assert bot.data.pyramid_front_price is None
 
     bot.proxy.set_price(102.6)             # цель 100.51 + 2 = 102.51
@@ -326,7 +338,7 @@ def test_take_profit_keeps_base_and_front(bot):
     assert "TP CLOSE: FILLED" in res.status
     assert prices(bot) == [100.51]         # Base осталась
     assert bot.data.pyramid_front_price == pytest.approx(104.71)
-    assert bot.data.stack_tf == "15"
+    assert bot.data.tf_ladder.pyramid_tf == "15"
     assert not bot.strategy.finished
 
     # Следующий шаг: цель всё ещё пройдена - расширение сразу
@@ -377,7 +389,8 @@ def test_reversal_closes_all_but_base_and_escalates(bot):
     # Base 100.51 - самый прибыльный, остаётся
     assert "REVERSAL CLOSE: FILLED" in res.status
     assert prices(bot) == [100.51, 104.71]
-    assert bot.data.stack_tf == "60"
+    assert bot.data.tf_ladder.pyramid_tf == "60"
+    assert bot.data.tf_ladder.tf == "240"
     assert bot.data.pyramid_front_price == pytest.approx(104.71)
     assert not bot.strategy.finished
 
@@ -392,12 +405,12 @@ def test_reversal_no_cascade(bot):
     bot.proxy.ha["60"] = reversal_down(104.5)
     bot.strategy.resolve()
     assert prices(bot) == [100.51]
-    assert bot.data.stack_tf == "60"
+    assert bot.data.tf_ladder.pyramid_tf == "60"
 
     for _ in range(3):
         bot.strategy.resolve()
     assert prices(bot) == [100.51]
-    assert bot.data.stack_tf == "60"
+    assert bot.data.tf_ladder.pyramid_tf == "60"
     assert not bot.strategy.finished
 
 
@@ -421,7 +434,7 @@ def test_reversal_ignores_stack_be(bot):
 def test_final_exit_folds_losing_and_stops(bot):
     start_stack(bot)
     build(bot, 102.6, 104.7)               # 100.51, 102.61, 104.71
-    bot.data.stack_tf = "240"              # последняя ступень
+    bot.data.tf_ladder.index = 3           # пирамида на последней (240)
     add_level(bot, 103.0, qty=0.5)         # убыточные
     add_level(bot, 110.0, qty=0.5)
     qty_before = sum(lv.qty for lv in bot.data.stack.entries)
@@ -446,7 +459,7 @@ def test_final_exit_folds_losing_and_stops(bot):
 def test_final_exit_with_base_only(bot):
     """На последней ступени разворот закрывает и одну Base."""
     start_stack(bot)
-    bot.data.stack_tf = "240"
+    bot.data.tf_ladder.index = 3
     bot.proxy.set_price(101.5)
     bot.proxy.ha["240"] = reversal_down(102.0)
     res = bot.strategy.resolve()
@@ -481,7 +494,7 @@ def test_recovery_new_base_rewrites_tf_and_front(bot):
     bot.strategy.resolve()
 
     assert prices(bot) == [97.01, 100.51]
-    assert bot.data.stack_tf == "60"
+    assert bot.data.tf_ladder.pyramid_tf == "60"
     assert bot.data.pyramid_front_price == pytest.approx(97.01)
 
     # Новая Base в плюсе: компенсации нет, старая Base висит
@@ -526,5 +539,84 @@ def test_recovery_base_distance_is_atr_step(bot):
     bot.proxy.ha["60"] = buy_signal_60(98.2)
     bot.strategy.resolve()
     assert prices(bot) == [98.41, 100.51]
-    assert bot.data.stack_tf == "60"
-    assert bot.data.recovery_tf.tf == "240"
+    assert bot.data.tf_ladder.pyramid_tf == "60"
+    assert bot.data.tf_ladder.tf == "240"
+
+
+# ---------------------------------------------------------------- Лесенка
+
+
+def make_bot(tmp_path, monkeypatch, **overrides):
+    """Бот с изменённым конфигом (для проверок при старте)."""
+    cfg = dict(CONFIG)
+    cfg.update(overrides)
+    monkeypatch.setitem(globals(), "CONFIG", cfg)
+    return bot.__wrapped__(tmp_path, monkeypatch)
+
+
+ONE_LEVEL = {"entries": [{"price": 100.0, "qty": 1.0, "fee": 0.055,
+                          "initial_qty": 1.0}]}
+
+
+def test_startup_error_index_zero_with_stack(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="index = 0"):
+        make_bot(tmp_path, monkeypatch, stack=ONE_LEVEL)
+
+
+def test_startup_error_exhausted_with_empty_stack(tmp_path, monkeypatch):
+    ladder = dict(CONFIG["tf_ladder"], index=3)
+    with pytest.raises(ValueError, match="Base искать негде"):
+        make_bot(tmp_path, monkeypatch, tf_ladder=ladder)
+
+
+def test_ladder_index_out_of_range_is_error():
+    cfg = dict(CONFIG)
+    cfg["tf_ladder"] = dict(CONFIG["tf_ladder"], index=4)
+    with pytest.raises(ValidationError, match="out of range"):
+        MaxSchema.model_validate(cfg)
+
+
+def recovery_setup(bot):
+    """Base 100.51 на 15, цена ушла ниже: RECOVERY."""
+    start_stack(bot)
+    bot.proxy.bb = {"lower": 94.0, "upper": 110.0, "mid": 102.0}
+
+
+def test_recovery_base_on_last_step_notifies(bot):
+    recovery_setup(bot)
+    bot.data.tf_ladder.index = 2           # новая Base на последней (240)
+
+    bot.proxy.set_price(97.0)
+    bot.proxy.ha["240"] = buy_signal_60(96.8)
+    bot.strategy.resolve()
+
+    assert prices(bot) == [97.01, 100.51]
+    assert bot.data.tf_ladder.exhausted
+    assert bot.data.tf_ladder.pyramid_tf == "240"
+    assert any("последней ступени" in m for m in bot.telegram)
+    assert not bot.strategy.finished
+
+
+def test_recovery_signal_with_exhausted_ladder_stops(bot):
+    recovery_setup(bot)
+    bot.data.tf_ladder.index = 3           # лесенка исчерпана
+
+    bot.proxy.set_price(97.0)
+    bot.proxy.ha["240"] = buy_signal_60(96.8)
+    res = bot.strategy.resolve()
+
+    assert "LADDER EXHAUSTED -> STOP" in res.status
+    assert prices(bot) == [100.51]         # Base не открыта
+    assert bot.strategy.finished
+    assert any("исчерпана" in m for m in bot.telegram)
+
+
+def test_empty_base_on_last_step_no_message(bot):
+    """Base при пустом стеке на последней ступени: без сообщения."""
+    bot.data.tf_ladder.index = 2
+    bot.proxy.ha["240"] = BUY_SIGNAL
+    bot.strategy.resolve()
+
+    assert prices(bot) == [100.51]
+    assert bot.data.tf_ladder.exhausted
+    assert bot.telegram == []
