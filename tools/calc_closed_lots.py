@@ -42,6 +42,13 @@ bybit_executions недостающие исполнения (быстро, то
 Скрипт считает только исполнения грида (фильтр зашит в load_execs).
 Результат пишется в таблицы closed_lots и open_lots (создаются заранее).
 
+Режим одного бота (--bot NAME, можно несколько раз): берутся только
+исполнения ордеров этих ботов (таблица bot_orders, bot = имя конфига).
+Закрытия пишутся в таблицу bot_closed_lots (создаётся заранее): строки
+символа, направления и этих ботов (по close_bot) удаляются и пишутся
+заново. Funding, сверка с proxy и таблицы closed_lots/open_lots в этом
+режиме не используются. Закрытие без открытого лота этих ботов - ошибка.
+
 DSN: --dsn или переменная окружения PG_DSN.
 Адрес API: переменная окружения BYBIT_API_URL (по умолчанию https://api.bybit.com).
 """
@@ -60,6 +67,8 @@ from pathlib import Path
 
 DEFAULT_TABLE = "bybit_executions"
 CLOSED_TABLE = "closed_lots"
+BOT_CLOSED_TABLE = "bot_closed_lots"
+BOT_ORDERS_TABLE = "bot_orders"
 OPEN_TABLE = "open_lots"
 TRADE_TYPES = ("Trade", "AdlTrade", "BustTrade")
 BYBIT_API = os.environ.get("BYBIT_API_URL", "https://api.bybit.com")
@@ -82,6 +91,10 @@ class PositionReversalError(Exception):
     """Исполнение закрытия больше всей открытой противоположной позиции."""
 
 
+class OrphanCloseError(Exception):
+    """Закрытие, для которого нет открытого лота (режим --bot)."""
+
+
 def D(x):
     return Decimal(str(x))
 
@@ -99,9 +112,12 @@ def parse_since(value: str) -> datetime:
     return day.replace(tzinfo=timezone.utc)
 
 
-def match_lots(execs):
+def match_lots(execs, direction=None):
     """execs: итерируемое dict-ов-исполнений (по возрастанию времени) с ключами
     exec_id, exec_time, side ('Buy'/'Sell'), price, qty, fee (Decimal).
+
+    direction ("Short"/"Long") - строгий режим одной позиции (--bot):
+    закрытие (сторона close_side) без открытого лота -> OrphanCloseError.
 
     Возвращает (closed_lots, open_lots):
       closed_lots - список закрытых лотов (dict),
@@ -120,6 +136,13 @@ def match_lots(execs):
         opposite = shorts if is_buy else longs   # Buy закрывает шорты, Sell - лонги
         remaining = qty
         had_opposite = bool(opposite)
+
+        if (direction is not None and not had_opposite
+                and e["side"] == DIRECTIONS[direction]["close_side"]):
+            raise OrphanCloseError(
+                f"закрытие без открытого лота: exec_id={e['exec_id']}, "
+                f"время={e['exec_time']:%Y-%m-%d %H:%M:%S}, бот={e.get('bot')}, "
+                f"сторона={e['side']}, объём={qty}")
 
         while remaining > 0 and opposite:
             lot = opposite[0][2]
@@ -140,6 +163,8 @@ def match_lots(execs):
 
             closed_lots.append({
                 "direction": direction,
+                "open_bot": lot.get("bot"),
+                "close_bot": e.get("bot"),
                 "open_time": lot["time"],
                 "close_time": e["exec_time"],
                 "open_exec_id": lot["exec_id"],
@@ -169,6 +194,7 @@ def match_lots(execs):
                 "price": price, "qty": remaining, "open_qty": remaining,
                 "fee": fee * remaining / qty,
                 "side": "Long" if is_buy else "Short",
+                "bot": e.get("bot"),
             }
             if is_buy:
                 heapq.heappush(longs, (price, next(seq), lot))
@@ -186,7 +212,7 @@ def unrealized_pnl(lot, price):
     return (price - lot["price"]) * lot["qty"]
 
 
-def load_execs(dsn, table, symbol, direction, since):
+def load_execs(dsn, table, symbol, direction, since, bots=None):
     """Загружает исполнения одной позиции (Short или Long) по символу.
 
     Временный фильтр (пока боты не ставят order_link_id):
@@ -197,14 +223,30 @@ def load_execs(dsn, table, symbol, direction, since):
     from psycopg2 import sql
 
     cfg = DIRECTIONS[direction]
-    query = sql.SQL(
-        "SELECT exec_id, exec_time, side, exec_price, exec_qty, exec_fee "
-        "FROM {} WHERE symbol = %s AND exec_type IN %s AND exec_time >= %s "
-        "AND ((side = %s AND coalesce(closed_size, 0) = 0) "
-        "  OR (side = %s AND coalesce(closed_size, 0) > 0)) "
-        "ORDER BY exec_time, exec_id"
-    ).format(sql.Identifier(table))
-    params = (symbol, TRADE_TYPES, since, cfg["open_side"], cfg["close_side"])
+    if bots:
+        # Только исполнения ордеров этих ботов; bot - кто выставил ордер
+        query = sql.SQL(
+            "SELECT e.exec_id, e.exec_time, e.side, e.exec_price, e.exec_qty, "
+            "e.exec_fee, o.bot "
+            "FROM {} e JOIN {} o ON o.order_id = e.order_id "
+            "WHERE e.symbol = %s AND e.exec_type IN %s AND e.exec_time >= %s "
+            "AND o.bot = ANY(%s) "
+            "AND ((e.side = %s AND coalesce(e.closed_size, 0) = 0) "
+            "  OR (e.side = %s AND coalesce(e.closed_size, 0) > 0)) "
+            "ORDER BY e.exec_time, e.exec_id"
+        ).format(sql.Identifier(table), sql.Identifier(BOT_ORDERS_TABLE))
+        params = (symbol, TRADE_TYPES, since, list(bots),
+                  cfg["open_side"], cfg["close_side"])
+    else:
+        query = sql.SQL(
+            "SELECT exec_id, exec_time, side, exec_price, exec_qty, exec_fee, "
+            "NULL "
+            "FROM {} WHERE symbol = %s AND exec_type IN %s AND exec_time >= %s "
+            "AND ((side = %s AND coalesce(closed_size, 0) = 0) "
+            "  OR (side = %s AND coalesce(closed_size, 0) > 0)) "
+            "ORDER BY exec_time, exec_id"
+        ).format(sql.Identifier(table))
+        params = (symbol, TRADE_TYPES, since, cfg["open_side"], cfg["close_side"])
 
     conn = psycopg2.connect(dsn)
     try:
@@ -216,7 +258,7 @@ def load_execs(dsn, table, symbol, direction, since):
 
     return [
         {"exec_id": r[0], "exec_time": r[1], "side": r[2],
-         "price": D(r[3]), "qty": D(r[4]), "fee": D(r[5] or 0)}
+         "price": D(r[3]), "qty": D(r[4]), "fee": D(r[5] or 0), "bot": r[6]}
         for r in rows
     ]
 
@@ -487,11 +529,93 @@ def save_to_db(dsn, symbol, direction, closed_lots, open_lots):
           f"{OPEN_TABLE} - {len(open_rows)} строк")
 
 
+def save_bot_closes(dsn, symbol, direction, bots, closed_lots):
+    """Пишет закрытия в bot_closed_lots: строки символа, направления и
+    этих ботов (по close_bot) удаляются и записываются заново."""
+    import psycopg2
+    import psycopg2.errors
+    from psycopg2 import sql
+    from psycopg2.extras import execute_values
+
+    rows = [
+        (symbol, c["direction"], c["open_bot"], c["close_bot"],
+         c["open_exec_id"], c["close_exec_id"], c["open_time"], c["close_time"],
+         c["open_price"], c["close_price"], c["qty"],
+         c["gross_pnl"], c["fees"], c["net_pnl"])
+        for c in closed_lots
+    ]
+    cols = ("symbol, direction, open_bot, close_bot, open_exec_id, close_exec_id, "
+            "open_time, close_time, open_price, close_price, qty, "
+            "gross_pnl, fees, net_pnl")
+
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DELETE FROM {} WHERE symbol = %s AND direction = %s "
+                        "AND close_bot = ANY(%s)")
+                .format(sql.Identifier(BOT_CLOSED_TABLE)),
+                (symbol, direction, list(bots)))
+            if rows:
+                execute_values(
+                    cur,
+                    sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
+                        sql.Identifier(BOT_CLOSED_TABLE), sql.SQL(cols)),
+                    rows, page_size=1000)
+        conn.commit()
+    except psycopg2.errors.UndefinedTable as err:
+        conn.rollback()
+        sys.exit(f"ОШИБКА: таблица не найдена ({err.diag.message_primary}). "
+                 f"Создайте {BOT_CLOSED_TABLE} заранее.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    print(f"Записано в {BOT_CLOSED_TABLE} ({symbol}, {direction}): {len(rows)} строк")
+
+
+def print_bot_report(direction, bots, closed_lots, open_lots, current_price=None):
+    """Сводка по закрытиям бота: сколько в плюс/минус и список убыточных."""
+    print(f"\n{'=' * 60}\n{direction.upper()} | боты: {', '.join(bots)}\n{'=' * 60}")
+
+    plus = [c for c in closed_lots if c["net_pnl"] > 0]
+    minus = [c for c in closed_lots if c["net_pnl"] < 0]
+    zero = len(closed_lots) - len(plus) - len(minus)
+    total = sum((c["net_pnl"] for c in closed_lots), Decimal(0))
+
+    print(f"Закрытий всего: {len(closed_lots)}")
+    print(f"  в плюс:  {len(plus):>5}  сумма {sum((c['net_pnl'] for c in plus), Decimal(0)):+.6f}")
+    print(f"  в минус: {len(minus):>5}  сумма {sum((c['net_pnl'] for c in minus), Decimal(0)):+.6f}")
+    if zero:
+        print(f"  в ноль:  {zero:>5}")
+    print(f"Net PnL закрытий (с комиссиями): {total:+.6f}")
+    print("Funding в режиме --bot не учитывается (он общий на всю сторону)")
+
+    if minus:
+        print("\nЗакрытия в минус:")
+        print(f"  {'закрыто':<19}  {'открыто':<19}  {'open':>11}  {'close':>11}  "
+              f"{'qty':>10}  {'net_pnl':>11}")
+        for c in sorted(minus, key=lambda x: x["close_time"]):
+            print(f"  {c['close_time']:%Y-%m-%d %H:%M:%S}  "
+                  f"{c['open_time']:%Y-%m-%d %H:%M:%S}  "
+                  f"{c['open_price']:>11.6f}  {c['close_price']:>11.6f}  "
+                  f"{c['qty']:>10.4f}  {c['net_pnl']:>+11.6f}")
+
+    open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
+    line = f"\nОткрытых лотов: {len(open_lots)}, объём {open_qty}"
+    if current_price is not None and open_lots:
+        upnl = sum((unrealized_pnl(l, current_price) for l in open_lots), Decimal(0))
+        line += f", нереализованный PnL {upnl:+.6f} (цена {current_price})"
+    print(line)
+
+
 def write_csv(path, closed_lots):
     cols = ["direction", "open_time", "close_time", "open_exec_id", "close_exec_id",
             "qty", "open_price", "close_price", "gross_pnl", "fees", "net_pnl"]
     with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=cols)
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         w.writerows(closed_lots)
     print(f"\nCSV записан: {path}")
@@ -551,6 +675,18 @@ def selftest():
     assert out.index("0.0023983") < out.index("0.0027314")
     assert "fee: 0.00030046" in out and "initial_qty: 200.0" in out
     assert out.index("0.0027314") < out.index("qty: 100.0")
+    # строгий режим: закрытие шорта без открытого лота -> OrphanCloseError
+    try:
+        match_lots([ex(1, "Buy", 100, 1)], direction="Short")
+    except OrphanCloseError:
+        pass
+    else:
+        raise AssertionError("ожидалось OrphanCloseError")
+    # строгий режим: обычный грид проходит, боты переносятся в закрытия
+    e1, e2 = ex(1, "Sell", 110, 1), ex(2, "Buy", 100, 1)
+    e1["bot"], e2["bot"] = "g1", "g2"
+    closed_lots, left = match_lots([e1, e2], direction="Short")
+    assert closed_lots[0]["open_bot"] == "g1" and closed_lots[0]["close_bot"] == "g2"
     print("selftest OK")
 
 
@@ -572,6 +708,9 @@ def main():
                         default="lastPrice",
                         help="какую цену брать с биржи: lastPrice (по умолчанию), "
                              "markPrice или book (ask1 для шорта, bid1 для лонга)")
+    parser.add_argument("--bot", action="append", default=None,
+                        help="только исполнения ордеров этого бота (имя конфига "
+                             "из bot_orders), можно несколько раз")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
@@ -612,17 +751,20 @@ def main():
     totals = {}
     stacks = {}
     for direction in directions:
-        execs = load_execs(args.dsn, args.table, args.symbol, direction, args.since)
+        execs = load_execs(args.dsn, args.table, args.symbol, direction,
+                           args.since, bots=args.bot)
         print(f"\nЗагружено исполнений {args.symbol} ({direction}) "
               f"с {since_str}: {len(execs)}")
         if not execs:
             continue
 
-        funding_pnl = load_funding(args.dsn, args.table, args.symbol, direction,
-                                   args.since)
-
         try:
-            closed_lots, open_lots = match_lots(execs)
+            closed_lots, open_lots = match_lots(
+                execs, direction=direction if args.bot else None)
+        except OrphanCloseError as err:
+            sys.exit(f"ОШИБКА ({direction}): {err}\n"
+                     f"Уровень открыл другой бот (добавьте его через --bot) "
+                     f"или он открыт до --since.")
         except PositionReversalError as err:
             sys.exit(f"ОШИБКА ({direction}): {err}\n"
                      "Возможные причины: пропущены исполнения открытия, история "
@@ -636,6 +778,16 @@ def main():
         else:
             current_price = db_price
 
+        if args.bot:
+            print_bot_report(direction, args.bot, closed_lots, open_lots,
+                             current_price)
+            save_bot_closes(args.dsn, args.symbol, direction, args.bot, closed_lots)
+            all_closed.extend(closed_lots)
+            stacks[direction] = open_lots
+            continue
+
+        funding_pnl = load_funding(args.dsn, args.table, args.symbol, direction,
+                                   args.since)
         totals[direction], full_total = print_report(
             direction, closed_lots, open_lots, funding_pnl, current_price)
         cf = proxy_cf.get(DIRECTIONS[direction]["open_side"])
