@@ -250,12 +250,12 @@ class PyramidMaxStrategy(BaseStrategy):
             status += "MODE: 🔴 RECOVERY | "
 
         # ТФ закрытия (пирамиды) и ТФ поиска новой Base - всегда
-        close_tf = ladder.pyramid_tf or "-"
+        close = f"TF={ladder.pyramid_tf}" if ladder.pyramid_tf else "-"
         if ladder.exhausted:
-            base_tf = "EXHAUSTED"
+            new_base = "EXHAUSTED"
         else:
-            base_tf = f"{ladder.tf} BB({ladder.bb:g})"
-        status += f"CLOSE TF: {close_tf} | NEW BASE TF: {base_tf} | "
+            new_base = f"TF={ladder.tf} BB={ladder.bb:g}"
+        status += f"CLOSE: {close} | NEW BASE: {new_base} | "
 
         if mode == EMPTY_MODE:
             return (status + mode_status).rstrip(" |")
