@@ -17,9 +17,8 @@ recovery_tf:
           bb: 0.5
 
 open_qty_pct: 1.0%          # объём уровня, % баланса
-open_step_pct: 1.0%         # дистанция в RECOVERY (новая Base ниже всех уровней)
 
-step_atr_mult: 2.0          # шаг расширений, ATR(stack_tf)
+step_atr_mult: 2.0          # шаг в ATR: расширения - stack_tf, новая Base - ТФ ступени
 take_profit_levels: 5       # TP: столько уровней в плюсе кроме Base
 
 max_stack_pct_of_balance: 30.0%        # авария: стек дороже этого % баланса

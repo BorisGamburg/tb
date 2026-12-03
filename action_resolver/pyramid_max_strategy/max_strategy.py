@@ -20,11 +20,13 @@ from action_resolver.pyramid_2_strategy.pyr_qty_calculator import (
 from action_resolver.pyramid_2_strategy.pyramid_strategy import (
     StackLimitExceededError,
 )
-from common.recovery.base_open import BaseOpen
 from common.unwind.unwinder import Unwinder
 from action_resolver.pyramid_max_strategy.max_market import MaxMarket
 from action_resolver.pyramid_max_strategy.max_base_signal import MaxBaseSignal
 from action_resolver.pyramid_max_strategy.max_base_opener import MaxBaseOpener
+from action_resolver.pyramid_max_strategy.max_recovery_base import (
+    MaxRecoveryBase,
+)
 from action_resolver.pyramid_max_strategy.max_extension_open import (
     MaxExtensionOpen,
 )
@@ -116,15 +118,14 @@ class PyramidMaxStrategy(BaseStrategy):
             extension_open=self.extension_open,
         )
 
-        # RECOVERY: только новая Base ниже всех уровней (общий BaseOpen:
-        # сигнал, «новая Base», дистанция open_step_pct, сдвиг лесенки).
-        # Компенсации и REARM нет.
-        self.recovery_base = BaseOpen(
+        # RECOVERY: только новая Base за всеми уровнями, дистанция -
+        # ATR-шаг ТФ ступени лесенки. Компенсации и REARM нет.
+        self.recovery_base = MaxRecoveryBase(
             state_store=state_store,
             app_ctx=app_ctx,
+            market=self.market,
             get_qty=self.get_qty,
-            step_ratio=float(data.open_step_pct) / 100,
-            ha_opener=self.base_opener,
+            base_opener=self.base_opener,
         )
 
         self._log_parameters()
@@ -256,8 +257,8 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Strategy: {data.strategy}\n"
             f"Recovery TF: {steps} | текущая: {data.recovery_tf.tf}\n"
             f"Open qty: {data.open_qty_pct}% of balance\n"
-            f"Recovery step: {data.open_step_pct}%\n"
-            f"Step: {data.step_atr_mult} ATR\n"
+            f"Step: {data.step_atr_mult} ATR (расширения: stack_tf, "
+            f"новая Base: ТФ ступени)\n"
             f"TP: {data.take_profit_levels} уровней в плюсе кроме Base\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
             f"Stack TF: {data.stack_tf} | Front: {data.pyramid_front_price}\n"

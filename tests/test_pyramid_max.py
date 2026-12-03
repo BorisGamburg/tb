@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -116,10 +117,12 @@ CONFIG = {
     "recovery_tf": {"index": 0, "steps": [{"tf": "15", "bb": 0.5},
                                           {"tf": "60", "bb": 0.5},
                                           {"tf": "240", "bb": 0.5}]},
-    "open_qty_pct": "1%", "open_step_pct": "1%",
+    "open_qty_pct": "1%",
     "step_atr_mult": 2.0, "take_profit_levels": 2,
     "max_stack_pct_of_balance": "90%",
-    "sleep_interval": 1.0, "stack": {"entries": []},
+    "sleep_interval": 1.0, "order_notifications_enabled": False,
+    "stack_tf": None, "pyramid_front_price": None,
+    "stack": {"entries": []},
 }
 
 
@@ -196,17 +199,25 @@ def test_base_blocked_by_bollinger(bot):
 # ---------------------------------------------------------------- Конфиг
 
 
-def test_old_config_fields_dropped():
+@pytest.mark.parametrize("field", ["open_step_pct", "tp_atr_mult",
+                                   "tp_anchor"])
+def test_obsolete_config_field_is_error(field):
+    """Устаревшее поле в конфиге - ошибка загрузки, а не тихий отброс."""
     cfg = dict(CONFIG)
-    del cfg["take_profit_levels"]
-    cfg["tp_atr_mult"] = 10.0
-    cfg["tp_anchor"] = 97.5
+    cfg[field] = 1.0
 
-    data = MaxSchema.model_validate(cfg)
+    with pytest.raises(ValidationError, match=field):
+        MaxSchema.model_validate(cfg)
 
-    assert data.take_profit_levels == 5
-    dumped = data.model_dump()
-    assert "tp_atr_mult" not in dumped and "tp_anchor" not in dumped
+
+@pytest.mark.parametrize("field", sorted(CONFIG))
+def test_every_config_field_is_required(field):
+    """Значений по умолчанию нет: пропущенное поле - ошибка."""
+    cfg = dict(CONFIG)
+    del cfg[field]
+
+    with pytest.raises(ValidationError, match=field):
+        MaxSchema.model_validate(cfg)
 
 
 # ---------------------------------------------------------------- Расширения
@@ -488,3 +499,32 @@ def test_recovery_new_base_rewrites_tf_and_front(bot):
     res = bot.strategy.resolve()
     assert "TOO CLOSE TO LEVEL 100.51" in res.status
     assert prices(bot) == [97.01, 100.51]
+
+
+def buy_signal_60(level):
+    """Сигнал Base (лонг) на 60 с пробоем prev1 HA_high = level."""
+    return {
+        "prev2": ha("red", level - 2.0, level + 1.0),
+        "prev1": ha("red", level - 2.5, level),
+        "curr": ha("green", level - 1.0, level + 0.5),
+    }
+
+
+def test_recovery_base_distance_is_atr_step(bot):
+    """Новая Base в RECOVERY не ближе step_atr_mult * ATR(ТФ ступени)
+    к уровням стека (шаг 2.0), а не процента от цены."""
+    start_stack(bot)                       # base 100.51, лесенка -> 60
+    bot.proxy.bb = {"lower": 94.0, "upper": 110.0, "mid": 102.0}
+
+    bot.proxy.set_price(98.7)              # ask 98.71: до 100.51 = 1.8 < 2
+    bot.proxy.ha["60"] = buy_signal_60(98.5)
+    res = bot.strategy.resolve()
+    assert "BASE: TOO CLOSE TO LEVEL 100.51" in res.status
+    assert prices(bot) == [100.51]
+
+    bot.proxy.set_price(98.4)              # ask 98.41: 2.1 >= 2
+    bot.proxy.ha["60"] = buy_signal_60(98.2)
+    bot.strategy.resolve()
+    assert prices(bot) == [98.41, 100.51]
+    assert bot.data.stack_tf == "60"
+    assert bot.data.recovery_tf.tf == "240"
