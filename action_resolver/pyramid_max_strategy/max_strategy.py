@@ -238,29 +238,33 @@ class PyramidMaxStrategy(BaseStrategy):
         mode_status: str,
     ) -> str:
         data = self.state_store.data
+        ladder = data.tf_ladder
         ticker = self.app_ctx.proxy_driver.get_ticker(data.symbol)
         status = f"BID/ASK: {ticker['bid']:.6f} — {ticker['ask']:.6f} | "
 
         if mode == EMPTY_MODE:
             status += "MODE: ⚪ EMPTY | "
-            status += f"HA({data.tf_ladder.tf}) "
-            status += f"BB({data.tf_ladder.bb:g}) | "
+        elif mode == PROFIT_MODE:
+            status += "MODE: 🟢 PROFIT | "
+        else:
+            status += "MODE: 🔴 RECOVERY | "
+
+        # ТФ закрытия (пирамиды) и ТФ поиска новой Base - всегда
+        close_tf = ladder.pyramid_tf or "-"
+        if ladder.exhausted:
+            base_tf = "EXHAUSTED"
+        else:
+            base_tf = f"{ladder.tf} BB({ladder.bb:g})"
+        status += f"CLOSE TF: {close_tf} | NEW BASE TF: {base_tf} | "
+
+        if mode == EMPTY_MODE:
             return (status + mode_status).rstrip(" |")
 
         in_profit = len(self.closer.get_levels(current_price))
         total = len(data.stack.entries)
-
-        if mode == PROFIT_MODE:
-            status += "MODE: 🟢 PROFIT | "
-        else:
-            status += "MODE: 🔴 RECOVERY | "
-            status += f"HA({data.tf_ladder.tf}) "
-            status += f"BB({data.tf_ladder.bb:g}) | "
-
         status += f"LEVELS: {total} (in profit {in_profit}) | "
 
         if mode == PROFIT_MODE:
-            status += f"TF: {self.market.get_stack_tf()} | "
             target = self.extension_open.get_target_price()
             if target is not None:
                 status += f"NEXT: {target:.6f} | "
