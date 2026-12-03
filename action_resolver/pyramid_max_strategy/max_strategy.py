@@ -2,13 +2,14 @@
 спецификация стратегии.md» в корне репозитория.
 
 Режимы: EMPTY (стек пуст), PROFIT (есть уровни в плюсе), RECOVERY (в плюсе
-ни одного уровня). TP и разворот закрывают только уровни в плюсе, уровни в
-минусе остаются висеть, стратегия их не трогает. Компенсации, REARM,
-BE-закрытия стека и сворачивания пары нет.
+ни одного уровня).
 
-После закрытия по TP или развороту бот не останавливается: лесенка
-сбрасывается на первую ступень, stack_tf и tp_anchor обнуляются, и
-стратегия начинает новый цикл (даже если старые уровни остались в стеке).
+Пирамида строится от фронта (последнего открытого уровня). TP (по числу
+уровней в плюсе) и разворот на промежуточной ступени закрывают уровни в
+плюсе, кроме самого прибыльного (Base); разворот при этом переводит ТФ
+пирамиды на следующую ступень recovery_tf. Разворот на последней ступени -
+финальная свёртка (прибыльные + покрываемые ими убыточные), после неё бот
+останавливается.
 """
 from action_resolver.base_strategy import BaseStrategy
 from action_processor.action_service import ActionService
@@ -103,7 +104,7 @@ class PyramidMaxStrategy(BaseStrategy):
             get_qty=self.get_qty,
         )
         self.take_profit = MaxTakeProfit(
-            state_store, app_ctx, self.market, self.closer
+            state_store, app_ctx, self.extension_open, self.closer
         )
         self.profit_mode = MaxProfitMode(
             state_store=state_store,
@@ -150,7 +151,6 @@ class PyramidMaxStrategy(BaseStrategy):
 
         mode = self._resolve_mode(current_price)
 
-        self.closer.cycle_done = False
         if mode == EMPTY_MODE:
             result = self.empty_mode.resolve()
         elif mode == PROFIT_MODE:
@@ -158,9 +158,12 @@ class PyramidMaxStrategy(BaseStrategy):
         else:
             result = self.recovery_base.process()
 
-        # Закрытие по TP или развороту -> новый цикл
-        if self.closer.cycle_done:
-            self._start_new_cycle(result.status)
+        # Финальная свёртка по развороту на последней ступени -> стоп
+        if self.closer.pyramid_finished:
+            self.app_ctx.logger.info(
+                f"[PYRAMID DONE] {result.status} | бот останавливается"
+            )
+            self.finished = True
 
         return ResolveResult(
             executed=result.executed,
@@ -174,22 +177,6 @@ class PyramidMaxStrategy(BaseStrategy):
         if self.closer.get_levels(current_price):
             return PROFIT_MODE
         return RECOVERY_MODE
-
-    def _start_new_cycle(self, close_status: str) -> None:
-        """Закрытие по TP или развороту: лесенка на первую ступень,
-        состояние прошлой пирамиды обнуляется. Старые уровни в минусе
-        (если есть) остаются в стеке."""
-        data = self.state_store.data
-
-        data.reset_tf()
-        data.stack_tf = None
-        data.tp_anchor = None
-        self.state_store.save()
-
-        self.app_ctx.logger.info(
-            f"[CYCLE DONE] {close_status} | "
-            f"лесенка -> {data.recovery_tf.tf}, жду новую Base"
-        )
 
     def _check_stack_limit(self, current_price: float) -> None:
         """Стоимость стека больше max_stack_pct_of_balance от баланса -> исключение
@@ -247,9 +234,13 @@ class PyramidMaxStrategy(BaseStrategy):
 
         if mode == PROFIT_MODE:
             status += f"TF: {self.market.get_stack_tf()} | "
-            tp_price = self.market.get_tp_price()
-            if tp_price is not None:
-                status += f"TP: {tp_price:.6f} | "
+            target = self.extension_open.get_target_price()
+            if target is not None:
+                status += f"NEXT: {target:.6f} | "
+            in_tp = len(
+                self.closer.get_levels_except_best(current_price)
+            )
+            status += f"TP: {in_tp}/{data.take_profit_levels} | "
 
         return (status + mode_status).rstrip(" |")
 
@@ -267,8 +258,8 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Open qty: {data.open_qty_pct}% of balance\n"
             f"Recovery step: {data.open_step_pct}%\n"
             f"Step: {data.step_atr_mult} ATR\n"
-            f"TP: {data.tp_atr_mult} ATR от якоря\n"
+            f"TP: {data.take_profit_levels} уровней в плюсе кроме Base\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
-            f"Stack TF: {data.stack_tf} | TP anchor: {data.tp_anchor}\n"
+            f"Stack TF: {data.stack_tf} | Front: {data.pyramid_front_price}\n"
             f"Sleep interval: {data.sleep_interval}\n"
         )

@@ -1,4 +1,5 @@
-"""Рыночные величины pyramid_max: ATR, шаг, BE произвольного набора уровней."""
+"""Рыночные величины pyramid_max: ATR, шаг, фронт пирамиды, лесенка ТФ
+пирамиды, BE произвольного набора уровней."""
 from math import fsum, isfinite
 
 
@@ -60,31 +61,40 @@ def get_profitable_levels(entries, side: str, price: float, fee_taker: float):
     ]
 
 
-def get_nearest_level_behind(entries, side: str, price: float):
-    """Ближайший уровень со стороны прибыли (Buy: самый верхний уровень
-    не выше цены). None - таких нет."""
+def get_most_profitable_level(levels, side: str):
+    """Самый прибыльный уровень набора (Buy: самый нижний, Sell: самый
+    верхний). None - набор пуст. В пирамиде это Base."""
+    if not levels:
+        return None
     if side == "Buy":
-        behind = [level for level in entries if level.price <= price]
-        return max(behind, key=lambda level: level.price, default=None)
-    behind = [level for level in entries if level.price >= price]
-    return min(behind, key=lambda level: level.price, default=None)
+        return min(levels, key=lambda level: level.price)
+    return max(levels, key=lambda level: level.price)
+
+
+def without_most_profitable(levels, side: str):
+    """Набор без самого прибыльного уровня (его TP и промежуточный
+    разворот не закрывают)."""
+    best = get_most_profitable_level(levels, side)
+    return [level for level in levels if level is not best]
 
 
 class MaxMarket:
-    """ATR и шаг по ТФ стека с кэшем на один шаг бота."""
+    """ATR и шаг по ТФ пирамиды с кэшем на один шаг бота, фронт пирамиды
+    и переход ТФ пирамиды по ступеням recovery_tf."""
 
     def __init__(self, state_store, app_ctx):
         self.state_store = state_store
         self.app_ctx = app_ctx
         self._atr_cache: dict[str, float] = {}
         self._warned_no_stack_tf = False
+        self._warned_no_front = False
 
     def begin_tick(self) -> None:
         self._atr_cache.clear()
 
     def get_stack_tf(self) -> str:
-        """ТФ последней открытой Base. Если не записан (стек от старого
-        состояния), берётся первая ступень лесенки с предупреждением."""
+        """ТФ пирамиды. Если не записан (стек от старого состояния),
+        берётся первая ступень лесенки с предупреждением."""
         data = self.state_store.data
         if data.stack_tf is not None:
             return data.stack_tf
@@ -125,13 +135,56 @@ class MaxMarket:
         """Шаг расширений в цене: step_atr_mult * ATR(stack_tf)."""
         return self.state_store.data.step_atr_mult * self.get_atr()
 
-    def get_tp_price(self) -> float | None:
-        """Линия TP. None - якоря нет."""
+    def get_front_price(self) -> float | None:
+        """Фронт пирамиды. Если не записан (стек от старого состояния),
+        берётся самый прибыльный уровень стека с предупреждением. None -
+        стек пуст."""
         data = self.state_store.data
-        if data.tp_anchor is None:
+        if data.pyramid_front_price is not None:
+            return data.pyramid_front_price
+
+        level = get_most_profitable_level(data.stack.entries, data.side)
+        if level is None:
             return None
 
-        distance = data.tp_atr_mult * self.get_atr()
-        if data.side == "Buy":
-            return data.tp_anchor + distance
-        return data.tp_anchor - distance
+        if not self._warned_no_front:
+            self.app_ctx.logger.warning(
+                f"pyramid_front_price не задан, фронт = самый прибыльный "
+                f"уровень стека: {level.price}"
+            )
+            self._warned_no_front = True
+        return level.price
+
+    def _stack_tf_index(self) -> int | None:
+        """Индекс ТФ пирамиды в recovery_tf. None - такого ТФ в лесенке
+        нет (конфиг изменён вручную)."""
+        tf = self.get_stack_tf()
+        steps = self.state_store.data.recovery_tf.steps
+        for index, step in enumerate(steps):
+            if step.tf == tf:
+                return index
+        return None
+
+    def is_last_stack_tf(self) -> bool:
+        """ТФ пирамиды - последняя ступень recovery_tf: разворот на нём
+        заканчивает пирамиду."""
+        steps = self.state_store.data.recovery_tf.steps
+        return self._stack_tf_index() == len(steps) - 1
+
+    def escalate_stack_tf(self) -> str | None:
+        """ТФ пирамиды -> следующая ступень recovery_tf. Возвращает новый
+        ТФ или None, если перейти некуда."""
+        data = self.state_store.data
+        index = self._stack_tf_index()
+        if index is None:
+            self.app_ctx.logger.warning(
+                f"stack_tf={self.get_stack_tf()} нет в recovery_tf: "
+                f"ТФ пирамиды не меняется"
+            )
+            return None
+        if index >= len(data.recovery_tf.steps) - 1:
+            return None
+
+        data.stack_tf = data.recovery_tf.steps[index + 1].tf
+        self._atr_cache.clear()
+        return data.stack_tf

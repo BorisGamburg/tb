@@ -37,7 +37,7 @@ class MaxEmptyMode:
 
 
 class MaxProfitMode:
-    """Есть уровни в плюсе. Порядок за один шаг: TP -> разворот ->
+    """Есть уровни в плюсе. Порядок за один шаг: разворот -> TP ->
     расширение. Одно действие за шаг."""
 
     def __init__(
@@ -63,11 +63,11 @@ class MaxProfitMode:
             )
         )
 
-        result = self.take_profit.process(close_price)
+        result = self.reversal.process(close_price)
         if result is not None:
             return result
 
-        result = self.reversal.process(close_price)
+        result = self.take_profit.process(close_price)
         if result is not None:
             return result
 

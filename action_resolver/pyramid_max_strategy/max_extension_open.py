@@ -1,15 +1,17 @@
 from action_processor.action import Action, ActionCommand
 from action_resolver.resolve_result import ResolveResult
-from action_resolver.pyramid_max_strategy.max_market import (
-    get_nearest_level_behind,
-)
 
 
 class MaxExtensionOpen:
     """Расширение пирамиды (лонг, шорт зеркально) только по цене:
-    - ask >= ближайший уровень ниже цены + шаг (шаг = step_atr_mult * ATR);
+    - ask >= фронт пирамиды + шаг (шаг = step_atr_mult * ATR(stack_tf));
     - до любого уровня стека не меньше шага (рядом со старым висящим
-      уровнем расширение не ставится).
+      уровнем расширение не ставится, но цель от фронта остаётся, и
+      расширение откроется, когда цена отойдёт от старого уровня на шаг).
+
+    Фронт - цена последнего открытого уровня пирамиды. Старые висящие
+    уровни на цель не влияют, а при движении цены против позиции разрыв
+    между уровнями не заполняется.
     """
 
     def __init__(self, state_store, app_ctx, action_service, market, get_qty):
@@ -19,17 +21,36 @@ class MaxExtensionOpen:
         self.market = market
         self.get_qty = get_qty
 
-    def get_target_price(self, price: float) -> float | None:
-        """Цена следующего расширения от ближайшего уровня ниже price."""
+    def get_target_price(self) -> float | None:
+        """Цена следующего расширения от фронта. None - фронта нет."""
         data = self.state_store.data
-        nearest = get_nearest_level_behind(data.stack.entries, data.side, price)
-        if nearest is None:
+        front = self.market.get_front_price()
+        if front is None:
             return None
 
         step = self.market.get_step()
         if data.side == "Buy":
-            return nearest.price + step
-        return nearest.price - step
+            return front + step
+        return front - step
+
+    def get_active_price(self) -> float:
+        data = self.state_store.data
+        return float(
+            self.app_ctx.price_service.get_active_price(
+                symbol=data.symbol,
+                side=data.side,
+            )
+        )
+
+    def is_target_reached(self, active_price: float) -> bool:
+        """Цена дошла до цели следующего расширения (по ней же срабатывает
+        TP)."""
+        target = self.get_target_price()
+        if target is None:
+            return False
+        if self.state_store.data.side == "Buy":
+            return active_price >= target
+        return active_price <= target
 
     def _find_too_close(self, price: float):
         """Уровень стека ближе шага к price или None."""
@@ -41,25 +62,14 @@ class MaxExtensionOpen:
 
     def process(self) -> ResolveResult:
         data = self.state_store.data
-
-        active_price = float(
-            self.app_ctx.price_service.get_active_price(
-                symbol=data.symbol,
-                side=data.side,
-            )
-        )
+        active_price = self.get_active_price()
 
         # Условие по цене
-        target = self.get_target_price(active_price)
+        target = self.get_target_price()
         if target is None:
-            return ResolveResult(False, "EXT: NO LEVEL BEHIND")
+            return ResolveResult(False, "EXT: NO FRONT")
 
-        if data.side == "Buy":
-            price_ok = active_price >= target
-        else:
-            price_ok = active_price <= target
-
-        if not price_ok:
+        if not self.is_target_reached(active_price):
             return ResolveResult(False, f"EXT AT: {target:.6f}")
 
         # Дистанция до всех уровней стека
@@ -75,6 +85,7 @@ class MaxExtensionOpen:
 
         self.app_ctx.logger.info(
             f"[EXTENSION] price={active_price} | target={target} "
+            f"| front={self.market.get_front_price()} "
             f"| step={self.market.get_step()} | qty={qty}"
         )
 
@@ -89,6 +100,10 @@ class MaxExtensionOpen:
 
         if not exec_result.executed:
             return ResolveResult(False, "EXT: NOT FILLED")
+
+        # Новый фронт пирамиды - фактическая цена исполнения
+        data.pyramid_front_price = exec_result.price
+        self.state_store.save()
 
         return ResolveResult(
             True,

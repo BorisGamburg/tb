@@ -1,12 +1,11 @@
 """Сигнал открытия Base в pyramid_max.
 
-Два условия по HA-свечам get_ha (prev2, prev1 - закрытые, curr - живая),
+Два условия по HA-свечам get_ha (prev2, prev1 - закрытые),
 все на ТФ текущей ступени лесенки (лонг, шорт зеркально):
   1. пробой из pyramid_2: HA_high prev1 ниже HA_high prev2 (откат) и цена
      выше HA_high prev1;
   2. Боллинджер: цена ниже lower + bb * (upper - lower) живого канала
      (bb текущей ступени; bb = 1 - фильтр выключен).
-Якорь TP по-прежнему считается по трём свечам (prev2, prev1, curr).
 
 Интерфейс как у HAReversalSignal из pyramid_2 (is_entry(tf, side, price)
 -> результат с полем ok), поэтому сигнал подходит для PyrHaBreakoutOpener
@@ -23,8 +22,6 @@ class MaxBaseSignalResult:
     reason: str
     tf: str
     price: float
-    # Якорь TP по этим трём свечам (Buy: min HA_low, Sell: max HA_high)
-    anchor: float | None = None
     details: dict = field(default_factory=dict)
 
 
@@ -36,7 +33,7 @@ class MaxBaseSignal:
         # Лесенка, из которой берётся bb текущей ступени
         self.tf_set = tf_set
         self.bb_service = BBService(proxy_driver=proxy_driver, symbol=symbol)
-        # Последний результат is_entry (для якоря TP при открытии)
+        # Последний результат is_entry
         self.last_result: MaxBaseSignalResult | None = None
 
     def is_entry(self, tf: str, side: str, price: float) -> MaxBaseSignalResult:
@@ -49,16 +46,14 @@ class MaxBaseSignal:
             raise RuntimeError(f"Invalid side: {side}")
 
         ha = self.proxy_driver.get_ha(symbol=self.symbol, tf=tf)
-        if not ha or not all(k in ha for k in ("prev2", "prev1", "curr")):
+        if not ha or "prev2" not in ha or "prev1" not in ha:
             raise RuntimeError(f"Invalid HA data | tf={tf}")
 
-        prev2, prev1, curr = ha["prev2"], ha["prev1"], ha["curr"]
-        anchor = self._get_anchor(side, (prev2, prev1, curr))
+        prev2, prev1 = ha["prev2"], ha["prev1"]
 
         def result(ok: bool, reason: str, **details) -> MaxBaseSignalResult:
             return MaxBaseSignalResult(
-                ok=ok, reason=reason, tf=tf, price=price,
-                anchor=anchor, details=details,
+                ok=ok, reason=reason, tf=tf, price=price, details=details,
             )
 
         # 1. Пробой с откатом (как в pyramid_2)
@@ -95,9 +90,3 @@ class MaxBaseSignal:
                 )
 
         return result(True, "SIGNAL", level=level)
-
-    @staticmethod
-    def _get_anchor(side: str, candles) -> float:
-        if side == "Buy":
-            return min(float(c["HA_low"]) for c in candles)
-        return max(float(c["HA_high"]) for c in candles)

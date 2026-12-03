@@ -2,13 +2,13 @@ from common.recovery.ha_breakout_opener import PyrHaBreakoutOpener
 
 
 class MaxBaseOpener(PyrHaBreakoutOpener):
-    """PyrHaBreakoutOpener, который после открытия Base записывает в
-    состояние stack_tf (ТФ, на котором открыта Base) и tp_anchor (дно
-    разворота по трём HA-свечам сигнала).
+    """PyrHaBreakoutOpener, который после открытия Base начинает новую
+    пирамиду: stack_tf = ТФ, на котором открыта Base, фронт пирамиды =
+    цена Base.
 
-    Используется и при пустом стеке, и общим BaseOpen для новой
-    нижней Base в RECOVERY. Лесенку BaseOpen/EmptyMode
-    сдвигают уже после open(), поэтому здесь tf_set.tf - ещё ТФ Base.
+    Используется и при пустом стеке, и общим BaseOpen для новой Base в
+    RECOVERY. Лесенку BaseOpen/EmptyMode сдвигают уже после open(),
+    поэтому здесь tf_set.tf - ещё ТФ Base.
     """
 
     def open(
@@ -27,21 +27,14 @@ class MaxBaseOpener(PyrHaBreakoutOpener):
 
     def _record_base(self) -> None:
         data = self.state_store.data
-        signal = self.ha_signal.last_result
 
+        # Учёт добавляет открытый уровень в конец стека: это и есть Base
+        # с фактической ценой исполнения.
         data.stack_tf = self.tf_set.tf
-
-        if signal is not None and signal.tf == self.tf_set.tf:
-            data.tp_anchor = signal.anchor
-        else:
-            data.tp_anchor = None
-            self.app_ctx.logger.warning(
-                "[BASE] нет данных сигнала для якоря TP: TP отключён "
-                "до следующей Base"
-            )
-
+        data.pyramid_front_price = data.stack.entries[-1].price
         self.state_store.save()
 
         self.app_ctx.logger.info(
-            f"[BASE] stack_tf={data.stack_tf} | tp_anchor={data.tp_anchor}"
+            f"[BASE] stack_tf={data.stack_tf} "
+            f"| front={data.pyramid_front_price}"
         )
