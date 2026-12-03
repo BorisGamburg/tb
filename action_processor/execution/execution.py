@@ -246,36 +246,22 @@ class Execution:
         side = result.action_command.side
 
         if result.action_command.action == Action.OPEN:
-            if result.action_command.reason == "REARM":
-                opening_context = "Reason: REARM\n"
-            else:
-                details = result.action_command.details
-                ha_reversal_tf = None
-
-                if details and details.entry_check:
-                    ha_reversal_tf = details.entry_check.ha_revers_result.details.tf
-
-                opening_context = f"HA reversal TF: {ha_reversal_tf}\n"
+            config_name = self.app_ctx.config_file.name
+            reason = result.action_command.reason
+            body = (
+                f"Config: {config_name}\n"
+                f"{symbol} {side} {result.qty} @ {result.price}\n"
+                f"Reason: {reason}\n"
+            )
 
             if result.status == LimitOrderStatus.PARTIALLY_FILLED:
                 return (
                     "💎 LEVEL PARTIALLY OPENED\n"
-                    f"Symbol: {symbol}\n"
-                    f"Side: {side}\n"
-                    f"Qty: {result.qty}\n"
-                    f"Price: {result.price}\n"
-                    f"{opening_context}"
+                    f"{body}"
                     "Status: PARTIALLY_FILLED\n"
                 )
 
-            return (
-                "💎 LEVEL OPENED\n"
-                f"Symbol: {symbol}\n"
-                f"Side: {side}\n"
-                f"Qty: {result.qty}\n"
-                f"Price: {result.price}\n"
-                f"{opening_context}"
-            )
+            return "💎 LEVEL OPENED\n" + body
 
         if result.action_command.action in (Action.CLOSE, Action.CLOSE_PARTIAL):
             details = result.action_command.details
