@@ -25,9 +25,19 @@
 (публичный API, ключи не нужны). По умолчанию - lastPrice.
 
 Использование:
-    python calc_closed_lots.py SYMBOL [--dsn DSN] [--table TABLE] [--csv FILE]
-                               [--price PRICE] [--price-type TYPE]
+    python calc_closed_lots.py SYMBOL --since YYYY-MM-DD [--dsn DSN] [--table TABLE]
+                               [--csv FILE] [--price PRICE] [--price-type TYPE]
     python calc_closed_lots.py --selftest
+
+--since (обязательно) - дата начала расчёта, начало дня по UTC. Берутся
+исполнения и funding с этой даты. На эту дату позиция должна быть нулевой.
+
+Свежесть базы. Перед расчётом скрипт запрашивает у proxy кэшфлоу
+(get_side_cashflow) с этой даты по каждой стороне: proxy сам догружает в
+bybit_executions недостающие исполнения (быстро, только недостающее).
+Если proxy недоступен или ответил не "ok" - предупреждение, расчёт по тому,
+что есть в базе. В конце отчёта по стороне - сверка итога скрипта с
+результатом proxy (cash -/+ qty * цена).
 
 Скрипт считает только исполнения грида (фильтр зашит в load_execs).
 Результат пишется в таблицы closed_lots и open_lots (создаются заранее).
@@ -43,8 +53,10 @@ import os
 import sys
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import count
+from pathlib import Path
 
 DEFAULT_TABLE = "bybit_executions"
 CLOSED_TABLE = "closed_lots"
@@ -72,6 +84,19 @@ class PositionReversalError(Exception):
 
 def D(x):
     return Decimal(str(x))
+
+
+PROXY_CHECK_TOLERANCE = D("0.01")   # USDT: расхождение итога со proxy
+
+
+def parse_since(value: str) -> datetime:
+    """'YYYY-MM-DD' -> начало дня по UTC."""
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"--since: ожидается дата YYYY-MM-DD, получено {value!r}")
+    return day.replace(tzinfo=timezone.utc)
 
 
 def match_lots(execs):
@@ -161,7 +186,7 @@ def unrealized_pnl(lot, price):
     return (price - lot["price"]) * lot["qty"]
 
 
-def load_execs(dsn, table, symbol, direction):
+def load_execs(dsn, table, symbol, direction, since):
     """Загружает исполнения одной позиции (Short или Long) по символу.
 
     Временный фильтр (пока боты не ставят order_link_id):
@@ -174,12 +199,12 @@ def load_execs(dsn, table, symbol, direction):
     cfg = DIRECTIONS[direction]
     query = sql.SQL(
         "SELECT exec_id, exec_time, side, exec_price, exec_qty, exec_fee "
-        "FROM {} WHERE symbol = %s AND exec_type IN %s "
+        "FROM {} WHERE symbol = %s AND exec_type IN %s AND exec_time >= %s "
         "AND ((side = %s AND coalesce(closed_size, 0) = 0) "
         "  OR (side = %s AND coalesce(closed_size, 0) > 0)) "
         "ORDER BY exec_time, exec_id"
     ).format(sql.Identifier(table))
-    params = (symbol, TRADE_TYPES, cfg["open_side"], cfg["close_side"])
+    params = (symbol, TRADE_TYPES, since, cfg["open_side"], cfg["close_side"])
 
     conn = psycopg2.connect(dsn)
     try:
@@ -196,7 +221,7 @@ def load_execs(dsn, table, symbol, direction):
     ]
 
 
-def load_funding(dsn, table, symbol, direction):
+def load_funding(dsn, table, symbol, direction, since):
     """Сумма Funding по позиции (Short -> side Sell, Long -> side Buy).
 
     Знак: плюс - получили, минус - заплатили (execFee у Funding
@@ -210,13 +235,14 @@ def load_funding(dsn, table, symbol, direction):
         "FROM {} "
         "WHERE symbol = %s "
         "AND exec_type = 'Funding' "
+        "AND exec_time >= %s "
         "AND side = %s"
     ).format(sql.Identifier(table))
 
     conn = psycopg2.connect(dsn)
     try:
         with conn.cursor() as cur:
-            cur.execute(query, (symbol, DIRECTIONS[direction]["funding_side"]))
+            cur.execute(query, (symbol, since, DIRECTIONS[direction]["funding_side"]))
             row = cur.fetchone()
     finally:
         conn.close()
@@ -278,6 +304,59 @@ def pick_price(ticker, direction, price_type):
     return ticker[price_type]
 
 
+def request_proxy_cashflow(symbol, sides, since_str):
+    """Кэшфлоу сторон из proxy: заодно proxy догружает в базу недостающие
+    исполнения с since. Возвращает {side: ответ} (только для полученных)
+    или {} если proxy недоступен."""
+    try:
+        # tools/ лежит в каталоге проекта prog: добавляем его родителя в путь
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        import logging
+        from prog.proxy_server.proxy_driver import ProxyDriver
+    except Exception as err:
+        print(f"⚠️ proxy недоступен ({err}): считаю по тому, что есть в базе",
+              file=sys.stderr)
+        return {}
+
+    driver = ProxyDriver(logging.getLogger("calc_closed_lots"))
+    result = {}
+    for side in sides:
+        print(f"Синхронизация базы через proxy: {symbol} {side} с {since_str}...")
+        try:
+            cf = driver.get_side_cashflow(symbol, side, since_str)
+        except Exception as err:
+            print(f"⚠️ proxy не ответил ({err}): считаю по тому, что есть в базе",
+                  file=sys.stderr)
+            return result
+        status = cf.get("status")
+        if status != "ok":
+            print(f"⚠️ proxy {symbol} {side}: status={status}: {cf.get('message')} "
+                  f"- база может быть неполной", file=sys.stderr)
+        result[side] = cf
+    return result
+
+
+def print_proxy_check(direction, script_total, open_qty, cf, price):
+    """Сверка итога стороны со proxy. Цена та же, что в расчёте скрипта."""
+    print(f"\nСверка с proxy (status={cf.get('status')}):")
+    if price is None:
+        print("  нет цены - сверка пропущена")
+        return
+    cash, qty = D(cf["cash"]), D(cf["qty"])
+    if direction == "Short":
+        proxy_total = cash - qty * price
+    else:
+        proxy_total = cash + qty * price
+    diff = script_total - proxy_total
+    print(f"  итог скрипта: {script_total:+.6f}  (закрытые + funding + открытые - комиссии открытых)")
+    print(f"  итог proxy:   {proxy_total:+.6f}  (cash {cash:+.6f}, qty {qty})")
+    print(f"  объём: скрипт {open_qty}, proxy {qty}, биржа {cf.get('exchange_qty')}")
+    if abs(diff) > PROXY_CHECK_TOLERANCE or abs(D(open_qty) - qty) > 0:
+        print(f"  ⚠️ РАСХОЖДЕНИЕ: {diff:+.6f} USDT")
+    else:
+        print(f"  совпадает (разница {diff:+.6f})")
+
+
 def print_report(direction, closed_lots, open_lots, funding_pnl, current_price=None):
     side = DIRECTIONS[direction]["funding_side"]
     print(f"\n{'=' * 60}\n{direction.upper()}\n{'=' * 60}")
@@ -309,10 +388,15 @@ def print_report(direction, closed_lots, open_lots, funding_pnl, current_price=N
 
     net = sum(l["qty"] if l["side"] == "Long" else -l["qty"] for l in open_lots)
     print(f"Чистая позиция по буферу: {net:+.4f}  <- сверьте с позицией на Bybit")
+    open_fees = sum((l["fee"] for l in open_lots), Decimal(0))
     if current_price is not None and open_lots:
         print(f"Нереализованный PnL по буферу: {unrealized_total:+.6f}")
+        print(f"Комиссии открытых лотов:       {-open_fees:+.6f}")
 
-    return net_pnl + funding_pnl
+    # Полный итог стороны (как у proxy): закрытые + funding + открытые
+    # по текущей цене - комиссии открытия открытых лотов
+    full_total = net_pnl + funding_pnl + unrealized_total - open_fees
+    return net_pnl + funding_pnl, full_total
 
 
 def _num(x):
@@ -473,6 +557,8 @@ def selftest():
 def main():
     parser = argparse.ArgumentParser(description="Расчёт закрытых лотов")
     parser.add_argument("symbol", nargs="?")
+    parser.add_argument("--since", type=parse_since, default=None,
+                        help="дата начала расчёта YYYY-MM-DD (UTC), обязательно")
     parser.add_argument("--dsn", default=os.environ.get("PG_DSN"))
     parser.add_argument("--table", default=DEFAULT_TABLE)
     parser.add_argument("--side", choices=("short", "long", "both"), default="both",
@@ -494,11 +580,22 @@ def main():
         return
     if not args.symbol:
         sys.exit("Укажите SYMBOL")
+    if args.since is None:
+        sys.exit("Укажите --since YYYY-MM-DD (дата, с которой считать; "
+                 "на эту дату позиция должна быть нулевой)")
+    since_str = args.since.strftime("%Y-%m-%d")
     if not args.dsn:
         sys.exit("Не задан DSN: укажите --dsn или переменную окружения PG_DSN")
 
     directions = {"short": ["Short"], "long": ["Long"],
                   "both": ["Short", "Long"]}[args.side]
+
+    # Свежесть базы: proxy догружает недостающие исполнения с since
+    proxy_cf = request_proxy_cashflow(
+        args.symbol.upper(),
+        [DIRECTIONS[d]["open_side"] for d in directions],
+        since_str,
+    )
 
     # Источник цены: --price, затем биржа, затем последняя сделка из БД.
     manual_price = D(args.price) if args.price else None
@@ -515,12 +612,14 @@ def main():
     totals = {}
     stacks = {}
     for direction in directions:
-        execs = load_execs(args.dsn, args.table, args.symbol, direction)
-        print(f"\nЗагружено исполнений {args.symbol} ({direction}): {len(execs)}")
+        execs = load_execs(args.dsn, args.table, args.symbol, direction, args.since)
+        print(f"\nЗагружено исполнений {args.symbol} ({direction}) "
+              f"с {since_str}: {len(execs)}")
         if not execs:
             continue
 
-        funding_pnl = load_funding(args.dsn, args.table, args.symbol, direction)
+        funding_pnl = load_funding(args.dsn, args.table, args.symbol, direction,
+                                   args.since)
 
         try:
             closed_lots, open_lots = match_lots(execs)
@@ -537,8 +636,12 @@ def main():
         else:
             current_price = db_price
 
-        totals[direction] = print_report(direction, closed_lots, open_lots,
-                                         funding_pnl, current_price)
+        totals[direction], full_total = print_report(
+            direction, closed_lots, open_lots, funding_pnl, current_price)
+        cf = proxy_cf.get(DIRECTIONS[direction]["open_side"])
+        if cf is not None and cf.get("status") in ("ok", "mismatch"):
+            open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
+            print_proxy_check(direction, full_total, open_qty, cf, current_price)
         all_closed.extend(closed_lots)
         stacks[direction] = open_lots
         save_to_db(args.dsn, args.symbol, direction, closed_lots, open_lots)
