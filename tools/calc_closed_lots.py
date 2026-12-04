@@ -39,6 +39,9 @@ bybit_executions недостающие исполнения (быстро, то
 что есть в базе. В конце отчёта по стороне - сверка итога скрипта с
 результатом proxy (cash -/+ qty * цена).
 
+--open-lots - полный список открытых лотов (без ключа - только сводка:
+число лотов, объём, чистая позиция, нереализованный PnL, комиссии).
+
 --daily - таблица по дням (UTC) для каждой стороны: число закрытых лотов
 и net PnL (с комиссиями, без funding) по дню закрытия лота. Дни идут
 подряд от --since до сегодня, дни без закрытий - нулевой строкой. В режиме
@@ -404,7 +407,8 @@ def print_proxy_check(direction, script_total, open_qty, cf, price):
         print(f"  совпадает (разница {diff:+.6f})")
 
 
-def print_report(direction, closed_lots, open_lots, funding_pnl, current_price=None):
+def print_report(direction, closed_lots, open_lots, funding_pnl, current_price=None,
+                 show_open_lots=False):
     side = DIRECTIONS[direction]["funding_side"]
     print(f"\n{'=' * 60}\n{direction.upper()}\n{'=' * 60}")
     print(f"Закрытых лотов: {len(closed_lots)}")
@@ -417,19 +421,26 @@ def print_report(direction, closed_lots, open_lots, funding_pnl, current_price=N
           f"  (+ получено, - заплачено)")
     print(f"Итого с Funding:         {net_pnl + funding_pnl:.8f}")
 
-    print("\nОткрытые лоты в буфере (текущая позиция):")
+    open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
     if not open_lots:
-        print("  нет (позиция нулевая)")
-    elif current_price is not None:
-        print(f"  (цена для расчёта PnL: {current_price})")
+        print("\nОткрытые лоты: нет (позиция нулевая)")
+    else:
+        line = f"\nОткрытые лоты: {len(open_lots)}, объём {open_qty}"
+        if current_price is not None:
+            line += f" (цена для PnL: {current_price})"
+        print(line)
 
     unrealized_total = Decimal(0)
     for lot in sorted(open_lots, key=lambda x: x["time"]):
-        line = (f"  {lot['side']:<6}{lot['qty']:>14.4f} @ {lot['price']:.6f}  "
-                f"({lot['time']:%Y-%m-%d %H:%M:%S})")
+        upnl = None
         if current_price is not None:
             upnl = unrealized_pnl(lot, current_price)
             unrealized_total += upnl
+        if not show_open_lots:
+            continue
+        line = (f"  {lot['side']:<6}{lot['qty']:>14.4f} @ {lot['price']:.6f}  "
+                f"({lot['time']:%Y-%m-%d %H:%M:%S})")
+        if upnl is not None:
             line += f"  PnL: {upnl:+.6f}"
         print(line)
 
@@ -774,6 +785,9 @@ def main():
     parser.add_argument("--bot", action="append", default=None,
                         help="только исполнения ордеров этого бота (имя конфига "
                              "из bot_orders), можно несколько раз")
+    parser.add_argument("--open-lots", action="store_true",
+                        help="напечатать полный список открытых лотов "
+                             "(без ключа - только сводка)")
     parser.add_argument("--daily", action="store_true",
                         help="таблица по дням (UTC): закрытые лоты и net PnL "
                              "по дню закрытия, для каждой стороны")
@@ -855,7 +869,8 @@ def main():
         funding_pnl = load_funding(args.dsn, args.table, args.symbol, direction,
                                    args.since)
         totals[direction], full_total = print_report(
-            direction, closed_lots, open_lots, funding_pnl, current_price)
+            direction, closed_lots, open_lots, funding_pnl, current_price,
+            show_open_lots=args.open_lots)
         cf = proxy_cf.get(DIRECTIONS[direction]["open_side"])
         if cf is not None and cf.get("status") in ("ok", "mismatch"):
             open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
