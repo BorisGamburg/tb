@@ -39,6 +39,11 @@ bybit_executions недостающие исполнения (быстро, то
 что есть в базе. В конце отчёта по стороне - сверка итога скрипта с
 результатом proxy (cash -/+ qty * цена).
 
+--daily - таблица по дням (UTC) для каждой стороны: число закрытых лотов
+и net PnL (с комиссиями, без funding) по дню закрытия лота. Дни идут
+подряд от --since до сегодня, дни без закрытий - нулевой строкой. В режиме
+--bot не выводится.
+
 Скрипт считает только исполнения грида (фильтр зашит в load_execs).
 Результат пишется в таблицы closed_lots и open_lots (создаются заранее).
 
@@ -60,7 +65,7 @@ import os
 import sys
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
@@ -611,6 +616,45 @@ def print_bot_report(direction, bots, closed_lots, open_lots, current_price=None
     print(line)
 
 
+def utc_day(moment: datetime) -> date:
+    """День по UTC (время без зоны считается UTC)."""
+    if moment.tzinfo is None:
+        return moment.date()
+    return moment.astimezone(timezone.utc).date()
+
+
+def daily_closes(closed_lots, first_day: date, last_day: date):
+    """Закрытые лоты по дням закрытия (UTC): список (день, число лотов,
+    net PnL) подряд от first_day до last_day, пустые дни - нули."""
+    by_day = {}
+    for c in closed_lots:
+        day = utc_day(c["close_time"])
+        cnt, pnl = by_day.get(day, (0, Decimal(0)))
+        by_day[day] = (cnt + 1, pnl + c["net_pnl"])
+
+    # Закрытия после last_day (часы машины) тоже не теряем
+    if by_day:
+        last_day = max(last_day, max(by_day))
+
+    rows = []
+    day = first_day
+    while day <= last_day:
+        cnt, pnl = by_day.get(day, (0, Decimal(0)))
+        rows.append((day, cnt, pnl))
+        day += timedelta(days=1)
+    return rows
+
+
+def print_daily(direction, closed_lots, since: datetime):
+    """Таблица по дням (UTC): число закрытых лотов и net PnL."""
+    today = datetime.now(timezone.utc).date()
+    rows = daily_closes(closed_lots, since.date(), today)
+    print(f"\nПо дням (UTC), {direction.upper()}:")
+    print(f"  {'дата':<10}  {'закрытий':>8}  {'net PnL':>13}")
+    for day, cnt, pnl in rows:
+        print(f"  {day:%Y-%m-%d}  {cnt:>8}  {pnl:>+13.6f}")
+
+
 def write_csv(path, closed_lots):
     cols = ["direction", "open_time", "close_time", "open_exec_id", "close_exec_id",
             "qty", "open_price", "close_price", "gross_pnl", "fees", "net_pnl"]
@@ -687,6 +731,25 @@ def selftest():
     e1["bot"], e2["bot"] = "g1", "g2"
     closed_lots, left = match_lots([e1, e2], direction="Short")
     assert closed_lots[0]["open_bot"] == "g1" and closed_lots[0]["close_bot"] == "g2"
+
+    # --daily: день закрытия по UTC, пустые дни - нули
+    tz_plus2 = timezone(timedelta(hours=2))
+    lots = [
+        # 2026-01-02 01:30 по UTC+2 = 2026-01-01 23:30 UTC
+        {"close_time": datetime(2026, 1, 2, 1, 30, tzinfo=tz_plus2),
+         "net_pnl": D("1.5")},
+        {"close_time": datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc),
+         "net_pnl": D("-0.5")},
+        {"close_time": datetime(2026, 1, 3, 0, 0, tzinfo=timezone.utc),
+         "net_pnl": D("2")},
+    ]
+    rows = daily_closes(lots, date(2026, 1, 1), date(2026, 1, 4))
+    assert rows == [
+        (date(2026, 1, 1), 2, D("1.0")),
+        (date(2026, 1, 2), 0, D(0)),
+        (date(2026, 1, 3), 1, D("2")),
+        (date(2026, 1, 4), 0, D(0)),
+    ], rows
     print("selftest OK")
 
 
@@ -711,6 +774,9 @@ def main():
     parser.add_argument("--bot", action="append", default=None,
                         help="только исполнения ордеров этого бота (имя конфига "
                              "из bot_orders), можно несколько раз")
+    parser.add_argument("--daily", action="store_true",
+                        help="таблица по дням (UTC): закрытые лоты и net PnL "
+                             "по дню закрытия, для каждой стороны")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
@@ -794,6 +860,8 @@ def main():
         if cf is not None and cf.get("status") in ("ok", "mismatch"):
             open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
             print_proxy_check(direction, full_total, open_qty, cf, current_price)
+        if args.daily:
+            print_daily(direction, closed_lots, args.since)
         all_closed.extend(closed_lots)
         stacks[direction] = open_lots
         save_to_db(args.dsn, args.symbol, direction, closed_lots, open_lots)
