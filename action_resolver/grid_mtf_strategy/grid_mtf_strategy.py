@@ -109,6 +109,7 @@ class GridMTFStrategy(BaseStrategy):
             side=self.side,
             trading_info=self.trading_info,
             action_service=self.action_service,
+            telegram=app_ctx.telegram,
         )                
 
         self.action_guard = ActionGuard(

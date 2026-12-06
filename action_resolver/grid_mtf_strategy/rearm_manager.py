@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from services.distance_service import (
     is_distance_ok,
@@ -9,6 +9,7 @@ from proxy_server.proxy_driver import ProxyDriver
 from action_processor.action_service import ActionService
 from action_processor.action import Action, ActionCommand
 from action_processor.execution.execution_result import ExecutionResult
+from action_processor.execution.limit_order_result import LimitOrderStatus
 
 
 @dataclass
@@ -27,6 +28,9 @@ class RearmRSIStatus:
     rsi_ok: bool    
 
 class RearmMng:
+    # Попыток добрать остаток REARM после частичного исполнения
+    FILL_REMAINDER_ATTEMPTS = 5
+    QTY_EPS = 1e-9
 
     def __init__(
         self,
@@ -39,8 +43,10 @@ class RearmMng:
         side,
         trading_info: TradingInfo,
         action_service: ActionService,
+        telegram,
     ):
         self.state_store = state_store
+        self.telegram = telegram
         self.map_mng = map_mng
         self.proxy_driver = proxy_driver
         self.price_service = price_service
@@ -171,6 +177,7 @@ class RearmMng:
         return rsi <= threshold    
 
     def _build_rearm_action(self, initial_qty: float) -> ActionCommand:
+        """initial_qty - объём к открытию (полный REARM или остаток)."""
         qty = self.trading_info.get_valid_order_qty(initial_qty)
 
         if qty <= 0:
@@ -215,10 +222,118 @@ class RearmMng:
 
                 # Проверяем, выполнен ли REARM
                 if exec_result.executed:
+                    # Исполнен частично -> добираем остаток в этом же цикле
+                    exec_result = self._fill_remainder(
+                        first_result=exec_result,
+                        target_qty=exec_result.action_command.qty,
+                    )
                     # REARM выполнен -> выходим из цикла
                     return exec_result, check_result
                 else:
                     # REARM не выполнен -> повторно проверяем условия
                     self.logger.warning(
                         "REARM не выполнен, повторная попытка..."
-                    )    
+                    )
+
+    def _fill_remainder(
+        self,
+        first_result: ExecutionResult,
+        target_qty: float,
+    ) -> ExecutionResult:
+        """Добор остатка REARM после частичного исполнения.
+
+        Остаток открывается новыми ордерами (обычный process_action), пока
+        он не меньше минимального объёма биржи, попыток не больше
+        FILL_REMAINDER_ATTEMPTS и выполняется дистанция min_rearm_distance_pct
+        до уровней стека, не считая уже открытых частей этого REARM. RSI
+        повторно не проверяется: решение о REARM уже принято.
+
+        Все части сливаются в один уровень (StackMng.merge_multiple_levels).
+        Возвращает результат по всему REARM: средняя цена, общий объём и
+        комиссия; status PARTIALLY_FILLED, если добрать до конца не удалось.
+        """
+        stack_mng = self.state_store.stack_mng
+        parts = [self._find_opened_level(first_result)]
+        results = [first_result]
+
+        def filled_qty():
+            return sum(r.qty for r in results)
+
+        for attempt in range(1, self.FILL_REMAINDER_ATTEMPTS + 1):
+            remainder = self.trading_info.get_valid_order_qty(
+                target_qty - filled_qty()
+            )
+            if remainder <= self.QTY_EPS:
+                break
+
+            # Дистанция до остальных уровней (части этого REARM не считаем)
+            other_levels = [
+                e for e in stack_mng.data.entries
+                if not any(e is part for part in parts)
+            ]
+            price = self.price_service.get_active_price(self.symbol, self.side)
+            if not self._is_rearm_distance_ok(price, other_levels):
+                self.logger.warning(
+                    f"[REARM] добор остатка остановлен: дистанция "
+                    f"| price={price} | remainder={remainder}"
+                )
+                break
+
+            self.logger.info(
+                f"[REARM] добор остатка {remainder} "
+                f"| попытка {attempt}/{self.FILL_REMAINDER_ATTEMPTS} "
+                f"| открыто {filled_qty()} из {target_qty}"
+            )
+            exec_result = self._execute_rearm(initial_qty=remainder)
+            if not exec_result.executed:
+                continue
+
+            parts.append(self._find_opened_level(exec_result))
+            results.append(exec_result)
+
+        # Части этого REARM -> один уровень
+        if len(parts) > 1:
+            stack_mng.merge_multiple_levels(parts)
+            self.state_store.save()
+
+        total_qty = filled_qty()
+        total_fee = sum(r.fee for r in results)
+        avg_price = sum(r.price * r.qty for r in results) / total_qty
+        complete = total_qty >= target_qty - self.QTY_EPS
+
+        if len(results) > 1 or not complete:
+            self.logger.info(
+                f"[REARM] итог: {total_qty} из {target_qty} "
+                f"| частей {len(results)} | avg_price={avg_price}"
+            )
+
+        if not complete:
+            msg = (
+                f"{self.symbol} | {self.side} | REARM открыт частично: "
+                f"{total_qty} из {target_qty} по {avg_price:.6g}"
+            )
+            self.logger.warning(f"[REARM] {msg}")
+            self.telegram.send_telegram_message(msg)
+
+        return replace(
+            first_result,
+            price=avg_price,
+            qty=total_qty,
+            fee=total_fee,
+            status=(
+                LimitOrderStatus.FILLED if complete
+                else LimitOrderStatus.PARTIALLY_FILLED
+            ),
+        )
+
+    def _find_opened_level(self, exec_result: ExecutionResult):
+        """Уровень, который учёт добавил по этому исполнению (последний
+        в стеке с той же ценой и объёмом)."""
+        for entry in reversed(self.state_store.stack_mng.data.entries):
+            if (abs(entry.price - exec_result.price) <= self.QTY_EPS
+                    and abs(entry.qty - exec_result.qty) <= self.QTY_EPS):
+                return entry
+        raise RuntimeError(
+            f"REARM: открытый уровень не найден в стеке "
+            f"| price={exec_result.price} | qty={exec_result.qty}"
+        )
