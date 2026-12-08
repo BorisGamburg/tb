@@ -70,7 +70,7 @@ def test_parallel_requests_wait_instead_of_error(monkeypatch):
     assert errors == []
     assert len(results) == 5
     assert all(r["bid"] == 1.0 and r["ask"] == 1.1 for r in results)
-    assert mng.driver.subscribe_calls == 1
+    assert mng.websocket.subscribe_calls == 1
     mng.stop()
 
 
@@ -78,7 +78,7 @@ def test_failed_subscription_is_retried_by_waiting_request(monkeypatch):
     """Первая подписка упала: первый запрос получает ошибку,
     ожидающие запросы подписываются заново и получают цену."""
     mng = make_manager(monkeypatch)
-    mng.driver.fail_first = True
+    mng.websocket.fail_first = True
     results, errors = run_parallel(mng)
     assert len(errors) <= 1
     assert len(results) + len(errors) == 5

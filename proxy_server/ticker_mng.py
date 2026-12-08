@@ -51,8 +51,8 @@ class TickerManager:
         gc_interval: float = 60.0,
         idle_timeout: float = 10 * 60.0,
     ):
-        self.driver = BybitWS(testnet=False)
-        self.driver.set_callback(self.on_ticker)
+        self.websocket = BybitWS(testnet=False)
+        self.websocket.set_callback(self.on_ticker)
         self._tickers: dict[str, TickerData] = {}
         # защищает только словарь
         self._dict_lock = threading.Lock()
@@ -128,7 +128,7 @@ class TickerManager:
 
     def _subscribe(self, entry: TickerData):
         try:
-            self.driver.subscribe_ticker(entry.symbol)
+            self.websocket.subscribe_ticker(entry.symbol)
 
             self._wait_until_initialized(entry)
 
@@ -223,7 +223,7 @@ class TickerManager:
             entry.state = SubscriptionState.UNSUBSCRIBING
 
         try:
-            if not self.driver.unsubscribe_ticker(symbol):
+            if not self.websocket.unsubscribe_ticker(symbol):
                 raise TimeoutError(
                     f"Timeout unsubscribing from ticker {symbol}"
                 )
