@@ -1,6 +1,6 @@
 """Сторож коровы.
 
-Watchman решает, КОГДА корову (WebSocket тикеров в Cowshed) пора
+Watchman решает, КОГДА корову (WebSocket тикеров в коровнике Cowshed) пора
 менять. КАК менять, знает Cowshed.replace_cow().
 
 Свой поток: обход раз в WATCH_INTERVAL секунд. На каждом обходе:

@@ -19,7 +19,10 @@ class ProxyServer:
         self.registry = ManagerRegistry(shared_proxy=shared_proxy)
         self.balance_service = BalanceMng(exchange_driver=self.driver)
         self.position_service = PositionMng(exchange_driver=self.driver, logger=self.logger)
-        self.ticker_mng = TickerManager()
+        self.ticker_mng = TickerManager(
+            logger=self.logger,
+            alert=shared_proxy.telegram_alert,
+        )
         
         # Автономный менеджер истории
         self.active_order_mng = ActiveOrderMng(shared_proxy=shared_proxy)
