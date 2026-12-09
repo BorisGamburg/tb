@@ -33,6 +33,8 @@ import threading
 import time
 from enum import Enum
 
+from prog.proxy_server.ticker_data import TickerData
+
 
 class TickerState(Enum):
     NEW = "new"
@@ -67,25 +69,19 @@ class Ticker:
         self.websocket_manager = websocket_manager
         self.logger = logger
 
-        # Охраняет всё ниже
-        self._lock = threading.Lock()
+        # Данные - со своей блокировкой
+        self._data = TickerData(symbol)
 
+        # Охраняет только состояние и время обращения
+        self._lock = threading.Lock()
         self._state = TickerState.NEW
-        self._bid: float | None = None
-        self._ask: float | None = None
-        self._last: float | None = None
-        self._data_time = 0.0            # когда пришли последние данные
         self._last_access = time.time()  # когда последний раз спрашивали цену
 
     # ------------------------------------------------------------ данные
 
     def put_data(self, bid: float, ask: float, last: float) -> None:
         """Записать данные (поток pybit, через пул)."""
-        with self._lock:
-            self._bid = bid
-            self._ask = ask
-            self._last = last
-            self._data_time = time.time()
+        self._data.put(bid, ask, last)
 
     # ------------------------------------------------------------ цена
 
@@ -105,8 +101,7 @@ class Ticker:
                 action = self._decide()
 
             if action == "price":
-                with self._lock:
-                    return PRICE, self._price()
+                return PRICE, self._data.snapshot()
 
             if action == "closed":
                 return CLOSED, None
@@ -143,7 +138,7 @@ class Ticker:
             return "closed"
 
         # READY
-        silence = time.time() - self._data_time
+        silence = self._data.age()
         if silence > self.STALE_DATA_LIMIT:
             self.logger.warning(
                 f"[TICKER] {self.symbol}: данных нет {silence:.0f} с - "
@@ -153,16 +148,6 @@ class Ticker:
             return "close"
 
         return "price"
-
-    def _price(self) -> dict:
-        """Под self._lock."""
-        return {
-            "symbol": self.symbol,
-            "bid": self._bid,
-            "ask": self._ask,
-            "last": self._last,
-            "timestamp": self._data_time,
-        }
 
     # ------------------------------------------------------------ подписка
 
@@ -210,9 +195,8 @@ class Ticker:
     def _wait_first_data(self, started: float) -> bool:
         deadline = started + self.FIRST_DATA_TIMEOUT
         while time.time() < deadline:
-            with self._lock:
-                if self._data_time > started:
-                    return True
+            if self._data.arrived_since(started):
+                return True
             time.sleep(0.01)
         return False
 
