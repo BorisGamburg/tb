@@ -226,14 +226,16 @@ class TickerSocket:
         отправлена. False - pybit завис (поток брошен). Исключение pybit -
         настоящая ошибка, идёт дальше. number - номер сокета: по нему потом
         выбрасываются сообщения старого сокета."""
-        # Что вызвать: ticker_stream с готовыми аргументами. Callback -
-        # _on_message с запомненным номером сокета.
-        call = partial(
+        # Сообщения этой подписки - в _on_message с номером этого сокета
+        on_message_of_this_socket = partial(self._on_message, number=number)
+        send_subscription = partial(
             websocket.ticker_stream,
             symbol=symbol,
-            callback=partial(self._on_message, number=number),
+            callback=on_message_of_this_socket,
         )
-        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSSubscribe"):
+        if self._timed.run(
+            send_subscription, self.PYBIT_CALL_TIMEOUT, "TickerWSSubscribe"
+        ):
             return True
         self._report_hung(f"подписка {symbol}")
         return False
@@ -241,8 +243,10 @@ class TickerSocket:
     def _pybit_unsubscribe(self, websocket, topic: str) -> bool:
         """pybit unsubscribe не дольше PYBIT_CALL_TIMEOUT. True - отписка
         отправлена. False - pybit завис (поток брошен)."""
-        call = partial(websocket.unsubscribe, topic)
-        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSUnsubscribe"):
+        send_unsubscription = partial(websocket.unsubscribe, topic)
+        if self._timed.run(
+            send_unsubscription, self.PYBIT_CALL_TIMEOUT, "TickerWSUnsubscribe"
+        ):
             return True
         self._report_hung(f"отписка {topic}")
         return False
