@@ -1,12 +1,14 @@
-"""Сокет тикеров: держит BybitFeed и меняет его.
+"""LiveTickerFeed: живой поток тикеров. Держит текущий BybitFeed (одно
+соединение с Bybit) и меняет его, когда тот умер. Снаружи - один
+бессмертный поток тикеров, хотя внутри соединения меняются.
 
 ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
 Пока нигде не используется. Вырос из коровника (cowshed.py), но без вёдер:
-куда раскладывать данные по символам, решает пул. Сокет отдаёт всё
+куда раскладывать данные по символам, решает пул. LiveTickerFeed отдаёт всё
 пришедшее в одну функцию on_data(symbol, bid, ask, last).
 
-BybitFeed (bybit_feed.py) - обёртка над pybit WebSocket. Сокет pybit не
-видит. Сокет сам ничего не решает: когда менять feed, решает сторож.
+BybitFeed (bybit_feed.py) - обёртка над pybit WebSocket. LiveTickerFeed
+pybit не видит. Сам ничего не решает: когда менять feed, решает сторож.
 
 Для WebSocketManager (а через него - для тикеров):
   subscribe(symbol)   - True: подписка отправлена (или уже была у этого
@@ -38,11 +40,11 @@ from prog.proxy_server.bybit_feed import BybitFeed
 from prog.proxy_server.timed_call import TimedCaller
 
 
-# Куда сокет отдаёт данные: on_data(symbol, bid, ask, last)
+# Куда LiveTickerFeed отдаёт данные: on_data(symbol, bid, ask, last)
 OnData = Callable[[str, float, float, float], None]
 
 
-class TickerSocket:
+class LiveTickerFeed:
     UNSUBSCRIBE_TIMEOUT = 5.0   # сколько ждём подтверждения отписки, с
 
     def __init__(
@@ -197,7 +199,7 @@ class TickerSocket:
                 return
             self._last_data = time.time()
 
-        # Дальше - без блокировки сокета
+        # Дальше - без блокировки
         self._on_data(symbol, bid, ask, last)
 
     # ------------------------------------------------------------ внутреннее

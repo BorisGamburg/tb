@@ -11,8 +11,8 @@ pybit WebSocket.
   - exit() может зависнуть на мёртвом сокете - тоже не дольше
     CLOSE_TIMEOUT.
 
-Номеров, замены, блокировок здесь нет: это забота сокета (TickerSocket).
-Сокет pybit не видит, только BybitFeed. Отказаться от pybit - значит
+Номеров, замены, блокировок здесь нет: это забота LiveTickerFeed
+(live_ticker_feed.py). Он pybit не видит, только BybitFeed. Отказаться от pybit - значит
 переписать только этот модуль.
 
 Исключения pybit, кроме перечисленных штатных случаев, не ловятся: это
@@ -42,7 +42,7 @@ class BybitFeed:
         create_websocket: Callable[[], object] = _create_bybit_websocket,
     ):
         """Создаёт pybit WebSocket (подключается). Не получилось -
-        исключение pybit. timed - общий для всех feed сокета: счёт
+        исключение pybit. timed - общий для всех feed одного LiveTickerFeed: счёт
         зависших потоков идёт по всем вместе."""
         self._timed = timed
         self.logger = logger
