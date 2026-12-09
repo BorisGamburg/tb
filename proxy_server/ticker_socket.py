@@ -45,7 +45,7 @@ from typing import Callable
 
 from pybit.unified_trading import WebSocket
 
-from prog.proxy_server.timed_call import run_with_timeout
+from prog.proxy_server.timed_call import TimedCaller
 
 
 # Куда сокет отдаёт данные: on_data(symbol, bid, ask, last)
@@ -79,7 +79,8 @@ class TickerSocket:
         self._websocket = None
         self._number = 0
         self._last_data = time.time()
-        self._hung_calls = 0        # сколько потоков pybit брошено зависшими
+        # Вызовы pybit с ограничением времени; помнит брошенные потоки
+        self._timed = TimedCaller()
 
         # Первый сокет: не создался при старте proxy - настоящая ошибка
         self._websocket = self._create_websocket()
@@ -233,21 +234,19 @@ class TickerSocket:
         """Вызов pybit не дольше PYBIT_CALL_TIMEOUT. True - выполнен.
         False - завис: поток брошен, в Telegram сообщение. Исключение
         вызова (настоящая ошибка) пробрасывается дальше."""
-        if run_with_timeout(call, self.PYBIT_CALL_TIMEOUT, "TickerWSCall"):
+        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSCall"):
             return True
 
-        with self._lock:
-            self._hung_calls += 1
-            hung = self._hung_calls
+        hung = self._timed.hung_now()
         self.logger.error(
             f"[TICKER WS] {what}: pybit не ответил за "
             f"{self.PYBIT_CALL_TIMEOUT:g} с - поток брошен "
-            f"(всего брошено: {hung})"
+            f"(сейчас висит: {hung})"
         )
         self.alert(
             "ticker_ws_hung",
             f"⚠️ proxy: вызов pybit завис ({what}), поток брошен.\n"
-            f"Всего брошено потоков: {hung}.\n"
+            f"Сейчас висит потоков: {hung}.\n"
             f"Работа продолжается; при удобном случае перезапусти proxy, "
             f"чтобы их убрать.",
         )
@@ -269,7 +268,7 @@ class TickerSocket:
         дольше CLOSE_TIMEOUT, потом бросаем. Ошибка закрытия - только в
         лог: сокет всё равно выбрасываем."""
         try:
-            closed = run_with_timeout(
+            closed = self._timed.run(
                 websocket.exit, self.CLOSE_TIMEOUT, "TickerWSClose"
             )
         except Exception as e:
