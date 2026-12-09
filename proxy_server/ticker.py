@@ -3,6 +3,10 @@
 ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model.md).
 Пока нигде не используется.
 
+Тикер - машина состояний. Как хранить данные, знает TickerData
+(ticker_data.py), как подписаться и отписаться - TickerSubscription
+(ticker_subscription.py). Тикер решает только, кто и когда это делает.
+
 Подписку тикер оформляет сам: снаружи его никто не пинает. Тот, кто первым
 спросит цену у «нового» тикера, его и подпишет (в своём потоке), остальные
 ждут. Блокировка тикера спрятана внутри.
@@ -23,17 +27,13 @@
   idle_time(), close().
 Для пула (данные из WebSocketManager):
   put_data().
-
-От WebSocketManager тикеру нужно только:
-  subscribe(symbol)   - отправить подписку; не получилось - исключение;
-  unsubscribe(symbol) - отписать (ждёт подтверждения не дольше 5 с).
-Данные по подписке WebSocketManager кладёт через пул: pool.put_data().
 """
 import threading
 import time
 from enum import Enum
 
 from prog.proxy_server.ticker_data import TickerData
+from prog.proxy_server.ticker_subscription import TickerSubscription
 
 
 class TickerState(Enum):
@@ -55,9 +55,6 @@ class TickerError(Exception):
 
 
 class Ticker:
-    SUBSCRIBE_ATTEMPTS = 3      # попыток подписки
-    FIRST_DATA_TIMEOUT = 5.0    # сколько ждём первые данные после подписки, с
-    RETRY_PAUSE = 1.0           # пауза, если подписка отказала сразу, с
     STALE_DATA_LIMIT = 30.0     # данных нет дольше - тикер мёртв, с
     WAIT_TIMEOUT = 25.0         # сколько ждём, пока тикер подписывает
                                 # или закрывает другой запрос, с
@@ -66,11 +63,14 @@ class Ticker:
         """Мгновенно: вызывается под блокировкой пула. Ни подписки, ни
         потоков."""
         self.symbol = symbol
-        self.websocket_manager = websocket_manager
         self.logger = logger
 
         # Данные - со своей блокировкой
         self._data = TickerData(symbol)
+        # Подписка и отписка
+        self._subscription = TickerSubscription(
+            symbol, self._data, websocket_manager, logger
+        )
 
         # Охраняет только состояние и время обращения
         self._lock = threading.Lock()
@@ -152,61 +152,21 @@ class Ticker:
     # ------------------------------------------------------------ подписка
 
     def _subscribe(self) -> None:
-        """Подписка (только тот, кто перевёл NEW -> SUBSCRIBING).
+        """Только тот, кто перевёл NEW -> SUBSCRIBING.
         Удалось - READY. Не удалось - CLOSED и TickerError."""
+        ok = False
         try:
-            for attempt in range(1, self.SUBSCRIBE_ATTEMPTS + 1):
-                started = time.time()
-                try:
-                    self.websocket_manager.subscribe(self.symbol)
-                except Exception as e:
-                    self.logger.warning(
-                        f"[TICKER] {self.symbol}: попытка "
-                        f"{attempt}/{self.SUBSCRIBE_ATTEMPTS}: {e!r}"
-                    )
-                    time.sleep(self.RETRY_PAUSE)
-                    continue
-
-                if self._wait_first_data(started):
-                    with self._lock:
-                        self._state = TickerState.READY
-                    self.logger.info(f"[TICKER] {self.symbol}: подписан")
-                    return
-
-                self.logger.warning(
-                    f"[TICKER] {self.symbol}: попытка "
-                    f"{attempt}/{self.SUBSCRIBE_ATTEMPTS}: нет данных за "
-                    f"{self.FIRST_DATA_TIMEOUT:g} с"
-                )
-                # Перед следующей попыткой - убрать неудачную подписку
-                self.websocket_manager.unsubscribe(self.symbol)
-
-        except BaseException:
+            ok = self._subscription.subscribe()
+        finally:
             # Что бы ни случилось - тикер не остаётся в SUBSCRIBING навсегда
-            self._close_after_failed_subscribe()
-            raise
+            with self._lock:
+                self._state = TickerState.READY if ok else TickerState.CLOSED
 
-        self._close_after_failed_subscribe()
-        raise TickerError(
-            f"{self.symbol}: подписка не удалась за "
-            f"{self.SUBSCRIBE_ATTEMPTS} попытки"
-        )
-
-    def _wait_first_data(self, started: float) -> bool:
-        deadline = started + self.FIRST_DATA_TIMEOUT
-        while time.time() < deadline:
-            if self._data.arrived_since(started):
-                return True
-            time.sleep(0.01)
-        return False
-
-    def _close_after_failed_subscribe(self) -> None:
-        try:
-            self.websocket_manager.unsubscribe(self.symbol)
-        except Exception as e:
-            self.logger.warning(f"[TICKER] {self.symbol}: отписка: {e!r}")
-        with self._lock:
-            self._state = TickerState.CLOSED
+        if not ok:
+            raise TickerError(
+                f"{self.symbol}: подписка не удалась за "
+                f"{TickerSubscription.ATTEMPTS} попытки"
+            )
 
     # ------------------------------------------------------------ закрытие
 
@@ -226,12 +186,9 @@ class Ticker:
         return True
 
     def _unsubscribe(self) -> None:
-        """Отписка (только тот, кто перевёл в CLOSING). В любом случае
-        заканчивается CLOSED: не подтвердили - считаем отписанным."""
+        """Только тот, кто перевёл в CLOSING. Всегда заканчивается CLOSED."""
         try:
-            self.websocket_manager.unsubscribe(self.symbol)
-        except Exception as e:
-            self.logger.warning(f"[TICKER] {self.symbol}: отписка: {e!r}")
+            self._subscription.unsubscribe()
         finally:
             with self._lock:
                 self._state = TickerState.CLOSED
