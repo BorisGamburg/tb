@@ -87,7 +87,9 @@ class Ticker:
 
     def get_price(self) -> tuple[str, dict | None]:
         """Цена. «Новый» - подписаться (в потоке этого запроса), «занят»
-        подпиской или закрытием - ждать, «готов» и мёртв - закрыть.
+        подпиской или закрытием - ждать, «готов» и мёртв (подписки нет или
+        данных нет дольше STALE_DATA_LIMIT) - закрыть. Сначала проверка,
+        потом цена: старую цену бот не получит.
 
         (PRICE, цена)  - цена есть.
         (CLOSED, None) - тикер закрыт (или только что закрыт как мёртвый):
@@ -137,7 +139,19 @@ class Ticker:
         if state == TickerState.CLOSED:
             return "closed"
 
-        # READY
+        # READY. Перед тем как отдать цену - проверить, что тикер жив.
+        # 1) Подписка на месте? Нет - её сняли (заменили feed, чужая
+        #    отписка): данных больше не будет, цена в тикере - старая.
+        if not self._subscription.is_active():
+            self.logger.warning(
+                f"[TICKER] {self.symbol}: подписки больше нет - "
+                f"тикер мёртв, закрываю"
+            )
+            self._state = TickerState.CLOSING
+            return "close"
+
+        # 2) Данные идут? Страховка на случай, когда подписка вроде есть,
+        #    а данных нет (Bybit сам тихо снял подписку)
         silence = self._data.age()
         if silence > self.STALE_DATA_LIMIT:
             self.logger.warning(

@@ -17,6 +17,8 @@ pybit не видит. Сам ничего не решает: когда мен�
                         (штатно, тикер повторит).
   unsubscribe(symbol) - True: отписан (или у этого feed подписки и не
                         было). False: подтверждения не дождались.
+  has_subscription(symbol) - есть ли подписка у текущего feed (тикер
+                        проверяет это перед тем, как отдать цену).
 Для сторожа:
   has_feed(), is_connected(), last_data_time(),
   replace() - True: новый feed заведён. False: не создался (штатно,
@@ -132,6 +134,13 @@ class LiveTickerFeed:
                 return True
             time.sleep(0.1)
         return False
+
+    def has_subscription(self, symbol: str) -> bool:
+        """Есть ли у текущего feed подписка на symbol. Feed нет - нет.
+        Быстро, без _feed_lock: тикер спрашивает это на каждый запрос цены."""
+        with self._lock:
+            feed = self._feed
+        return feed is not None and feed.has_subscription(symbol)
 
     # ------------------------------------------------------------ сторожу
 

@@ -9,7 +9,8 @@
   subscribe(symbol)   - отправить подписку: True - отправлена, False - нельзя
                         сейчас (сокета нет, не подключён, меняют) - штатно;
   unsubscribe(symbol) - отписать: True - подтверждено, False - подтверждения
-                        не дождались за 5 с (считаем отписанным).
+                        не дождались за 5 с (считаем отписанным);
+  has_subscription(symbol) - есть ли сейчас подписка на symbol.
 Исключение из WebSocketManager - настоящая ошибка, здесь не ловится.
 Данные по подписке WebSocketManager кладёт через пул в TickerData тикера:
 по ним здесь и видно, что подписка заработала.
@@ -66,6 +67,11 @@ class TickerSubscription:
                 f"[TICKER] {self.symbol}: отписка не подтверждена - "
                 f"считаем отписанным"
             )
+
+    def is_active(self) -> bool:
+        """Подписка сейчас есть. Нет - её сняли: заменили feed или кто-то
+        отписал символ."""
+        return self.websocket_manager.has_subscription(self.symbol)
 
     def _wait_first_data(self, started: float) -> bool:
         deadline = started + self.FIRST_DATA_TIMEOUT
