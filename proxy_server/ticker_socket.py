@@ -41,6 +41,7 @@
 """
 import threading
 import time
+from functools import partial
 from typing import Callable
 
 from pybit.unified_trading import WebSocket
@@ -122,15 +123,7 @@ class TickerSocket:
                 )
                 return True
 
-            return self._call_pybit(
-                f"подписка {symbol}",
-                lambda: websocket.ticker_stream(
-                    symbol=symbol,
-                    callback=lambda message, n=number: self._on_message(
-                        message, n
-                    ),
-                ),
-            )
+            return self._pybit_subscribe(websocket, symbol, number)
 
     def unsubscribe(self, symbol: str) -> bool:
         """Отписать. True - отписан (или подписки здесь и не было).
@@ -145,9 +138,7 @@ class TickerSocket:
         with self._pybit_lock:
             if topic not in websocket.get_subscription_topics():
                 return True             # на этом сокете подписки нет
-            if not self._call_pybit(
-                f"отписка {symbol}", lambda: websocket.unsubscribe(topic)
-            ):
+            if not self._pybit_unsubscribe(websocket, topic):
                 return False
 
         # Ждём подтверждения уже без блокировки: Bybit ответит, и pybit
@@ -230,13 +221,34 @@ class TickerSocket:
 
     # ------------------------------------------------------------ pybit
 
-    def _call_pybit(self, what: str, call: Callable[[], object]) -> bool:
-        """Вызов pybit не дольше PYBIT_CALL_TIMEOUT. True - выполнен.
-        False - завис: поток брошен, в Telegram сообщение. Исключение
-        вызова (настоящая ошибка) пробрасывается дальше."""
-        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSCall"):
+    def _pybit_subscribe(self, websocket, symbol: str, number: int) -> bool:
+        """pybit ticker_stream не дольше PYBIT_CALL_TIMEOUT. True - подписка
+        отправлена. False - pybit завис (поток брошен). Исключение pybit -
+        настоящая ошибка, идёт дальше. number - номер сокета: по нему потом
+        выбрасываются сообщения старого сокета."""
+        # Что вызвать: ticker_stream с готовыми аргументами. Callback -
+        # _on_message с запомненным номером сокета.
+        call = partial(
+            websocket.ticker_stream,
+            symbol=symbol,
+            callback=partial(self._on_message, number=number),
+        )
+        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSSubscribe"):
             return True
+        self._report_hung(f"подписка {symbol}")
+        return False
 
+    def _pybit_unsubscribe(self, websocket, topic: str) -> bool:
+        """pybit unsubscribe не дольше PYBIT_CALL_TIMEOUT. True - отписка
+        отправлена. False - pybit завис (поток брошен)."""
+        call = partial(websocket.unsubscribe, topic)
+        if self._timed.run(call, self.PYBIT_CALL_TIMEOUT, "TickerWSUnsubscribe"):
+            return True
+        self._report_hung(f"отписка {topic}")
+        return False
+
+    def _report_hung(self, what: str) -> None:
+        """Вызов pybit завис: лог и Telegram."""
         hung = self._timed.hung_now()
         self.logger.error(
             f"[TICKER WS] {what}: pybit не ответил за "
@@ -250,7 +262,6 @@ class TickerSocket:
             f"Работа продолжается; при удобном случае перезапусти proxy, "
             f"чтобы их убрать.",
         )
-        return False
 
     @staticmethod
     def _topic(symbol: str) -> str:
