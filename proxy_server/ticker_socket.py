@@ -45,6 +45,8 @@ from typing import Callable
 
 from pybit.unified_trading import WebSocket
 
+from prog.proxy_server.timed_call import run_with_timeout
+
 
 # Куда сокет отдаёт данные: on_data(symbol, bid, ask, last)
 OnData = Callable[[str, float, float, float], None]
@@ -231,39 +233,25 @@ class TickerSocket:
         """Вызов pybit не дольше PYBIT_CALL_TIMEOUT. True - выполнен.
         False - завис: поток брошен, в Telegram сообщение. Исключение
         вызова (настоящая ошибка) пробрасывается дальше."""
-        errors: list[BaseException] = []
+        if run_with_timeout(call, self.PYBIT_CALL_TIMEOUT, "TickerWSCall"):
+            return True
 
-        def run():
-            try:
-                call()
-            except BaseException as e:
-                errors.append(e)
-
-        worker = threading.Thread(target=run, daemon=True, name="TickerWSCall")
-        worker.start()
-        worker.join(self.PYBIT_CALL_TIMEOUT)
-
-        if worker.is_alive():
-            with self._lock:
-                self._hung_calls += 1
-                hung = self._hung_calls
-            self.logger.error(
-                f"[TICKER WS] {what}: pybit не ответил за "
-                f"{self.PYBIT_CALL_TIMEOUT:g} с - поток брошен "
-                f"(всего брошено: {hung})"
-            )
-            self.alert(
-                "ticker_ws_hung",
-                f"⚠️ proxy: вызов pybit завис ({what}), поток брошен.\n"
-                f"Всего брошено потоков: {hung}.\n"
-                f"Работа продолжается; при удобном случае перезапусти proxy, "
-                f"чтобы их убрать.",
-            )
-            return False
-
-        if errors:
-            raise errors[0]
-        return True
+        with self._lock:
+            self._hung_calls += 1
+            hung = self._hung_calls
+        self.logger.error(
+            f"[TICKER WS] {what}: pybit не ответил за "
+            f"{self.PYBIT_CALL_TIMEOUT:g} с - поток брошен "
+            f"(всего брошено: {hung})"
+        )
+        self.alert(
+            "ticker_ws_hung",
+            f"⚠️ proxy: вызов pybit завис ({what}), поток брошен.\n"
+            f"Всего брошено потоков: {hung}.\n"
+            f"Работа продолжается; при удобном случае перезапусти proxy, "
+            f"чтобы их убрать.",
+        )
+        return False
 
     @staticmethod
     def _topic(symbol: str) -> str:
@@ -277,27 +265,22 @@ class TickerSocket:
             return False
 
     def _close_websocket(self, websocket) -> None:
-        """exit() у pybit может зависнуть на мёртвом сокете: ждём его в
-        отдельном потоке не дольше CLOSE_TIMEOUT, потом бросаем."""
-        closer = threading.Thread(
-            target=self._safe_exit,
-            args=(websocket,),
-            daemon=True,
-            name="TickerWSClose",
-        )
-        closer.start()
-        closer.join(self.CLOSE_TIMEOUT)
-        if closer.is_alive():
+        """exit() у pybit может зависнуть на мёртвом сокете: ждём его не
+        дольше CLOSE_TIMEOUT, потом бросаем. Ошибка закрытия - только в
+        лог: сокет всё равно выбрасываем."""
+        try:
+            closed = run_with_timeout(
+                websocket.exit, self.CLOSE_TIMEOUT, "TickerWSClose"
+            )
+        except Exception as e:
+            self.logger.warning(f"[TICKER WS] ошибка при закрытии: {e!r}")
+            return
+
+        if not closed:
             self.logger.warning(
                 f"[TICKER WS] старый сокет не закрылся за "
                 f"{self.CLOSE_TIMEOUT:g} с - бросаем его"
             )
-
-    def _safe_exit(self, websocket) -> None:
-        try:
-            websocket.exit()
-        except Exception as e:
-            self.logger.warning(f"[TICKER WS] ошибка при закрытии: {e!r}")
 
     # ------------------------------------------------------------ остановка
 
