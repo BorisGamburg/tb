@@ -1,17 +1,18 @@
-"""Корова: обёртка над одним pybit WebSocket.
+"""BybitFeed: поток данных с Bybit в реальном времени - обёртка над одним
+pybit WebSocket.
 
 ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
 
 Здесь собрано всё, что касается именно pybit, и все его странности:
   - ticker_stream ждёт подключения без ограничения по времени - на
-    отключённой корове подписку даже не отправляем;
+    отключённом feed подписку даже не отправляем;
   - любой вызов pybit может зависнуть - каждый идёт через TimedCaller,
     не дольше CALL_TIMEOUT; зависший поток брошен, в Telegram сообщение;
   - exit() может зависнуть на мёртвом сокете - тоже не дольше
     CLOSE_TIMEOUT.
 
 Номеров, замены, блокировок здесь нет: это забота сокета (TickerSocket).
-Сокет pybit не видит, только корову. Отказаться от pybit - значит
+Сокет pybit не видит, только BybitFeed. Отказаться от pybit - значит
 переписать только этот модуль.
 
 Исключения pybit, кроме перечисленных штатных случаев, не ловятся: это
@@ -29,7 +30,7 @@ def _create_bybit_websocket():
     return WebSocket(channel_type="linear", testnet=False)
 
 
-class Cow:
+class BybitFeed:
     CALL_TIMEOUT = 5.0      # сколько ждём вызов pybit (подписка/отписка), с
     CLOSE_TIMEOUT = 5.0     # сколько ждём закрытия, с
 
@@ -41,8 +42,8 @@ class Cow:
         create_websocket: Callable[[], object] = _create_bybit_websocket,
     ):
         """Создаёт pybit WebSocket (подключается). Не получилось -
-        исключение pybit. timed - общий для всех коров сокета: счёт
-        зависших потоков идёт по всем коровам вместе."""
+        исключение pybit. timed - общий для всех feed сокета: счёт
+        зависших потоков идёт по всем вместе."""
         self._timed = timed
         self.logger = logger
         self.alert = alert
@@ -52,17 +53,17 @@ class Cow:
 
     def send_subscription(self, symbol: str, callback) -> bool:
         """Отправить подписку на тикер symbol, данные пойдут в
-        callback(message). True - отправлена. False - нельзя: корова не
-        подключена или pybit завис (поток брошен)."""
+        callback(message). True - отправлена. False - нельзя: feed не
+        подключён или pybit завис (поток брошен)."""
         # pybit перед отправкой ждёт подключения без ограничения по
-        # времени - на отключённой корове даже не пробуем
+        # времени - на отключённом feed даже не пробуем
         if not self.is_connected():
             return False
 
         send_subscription = partial(
             self._websocket.ticker_stream, symbol=symbol, callback=callback
         )
-        if self._timed.run(send_subscription, self.CALL_TIMEOUT, "CowSubscribe"):
+        if self._timed.run(send_subscription, self.CALL_TIMEOUT, "FeedSubscribe"):
             return True
 
         self._report_hung(f"подписка {symbol}")
@@ -75,7 +76,7 @@ class Cow:
             self._websocket.unsubscribe, self._topic(symbol)
         )
         if self._timed.run(
-            send_unsubscription, self.CALL_TIMEOUT, "CowUnsubscribe"
+            send_unsubscription, self.CALL_TIMEOUT, "FeedUnsubscribe"
         ):
             return True
 
@@ -83,14 +84,14 @@ class Cow:
         return False
 
     def has_subscription(self, symbol: str) -> bool:
-        """Есть ли у коровы подписка на тикер symbol. После отписки
+        """Есть ли у feed подписка на тикер symbol. После отписки
         пропадает, когда Bybit её подтвердит."""
         return self._topic(symbol) in self._websocket.get_subscription_topics()
 
     # ------------------------------------------------------------ состояние
 
     def is_connected(self) -> bool:
-        """pybit считает корову подключённой."""
+        """pybit считает feed подключённым."""
         try:
             return bool(self._websocket.is_connected())
         except Exception:
@@ -100,18 +101,18 @@ class Cow:
 
     def close(self) -> None:
         """Закрыть не дольше CLOSE_TIMEOUT. Завис или ошибка - только в лог:
-        корову всё равно выбрасываем."""
+        feed всё равно выбрасываем."""
         try:
             closed = self._timed.run(
-                self._websocket.exit, self.CLOSE_TIMEOUT, "CowClose"
+                self._websocket.exit, self.CLOSE_TIMEOUT, "FeedClose"
             )
         except Exception as e:
-            self.logger.warning(f"[COW] ошибка при закрытии: {e!r}")
+            self.logger.warning(f"[BYBIT FEED] ошибка при закрытии: {e!r}")
             return
 
         if not closed:
             self.logger.warning(
-                f"[COW] не закрылась за {self.CLOSE_TIMEOUT:g} с - бросаем её "
+                f"[BYBIT FEED] не закрылся за {self.CLOSE_TIMEOUT:g} с - бросаем его "
                 f"(сейчас висит потоков: {self._timed.hung_now()})"
             )
 
@@ -125,7 +126,7 @@ class Cow:
         """Вызов pybit завис: лог и Telegram."""
         hung = self._timed.hung_now()
         self.logger.error(
-            f"[COW] {what}: pybit не ответил за {self.CALL_TIMEOUT:g} с - "
+            f"[BYBIT FEED] {what}: pybit не ответил за {self.CALL_TIMEOUT:g} с - "
             f"поток брошен (сейчас висит: {hung})"
         )
         self.alert(
