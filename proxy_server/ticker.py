@@ -24,7 +24,7 @@
                 новый. TickerError (исключение) - настоящая ошибка: цену
                 дать не удалось (подписка не получилась или не дождались).
 Для сборщика мусора:
-  idle_time(), close().
+  idle_time(), close(), is_closed().
 Для пула (данные из WebSocketManager):
   put_data().
 """
@@ -210,6 +210,11 @@ class Ticker:
         self.logger.info(f"[TICKER] {self.symbol}: закрыт")
 
     # ------------------------------------------------------------ сборщику
+
+    def is_closed(self) -> bool:
+        """Тикер закрыт (конец жизни)."""
+        with self._lock:
+            return self._state == TickerState.CLOSED
 
     def idle_time(self) -> float:
         """Сколько секунд у тикера не спрашивали цену."""

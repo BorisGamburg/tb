@@ -12,7 +12,7 @@
 
 Кто пользуется:
   - тикер-менеджер:   get_ticker(), remove();
-  - сборщик мусора:   tickers(), remove();
+  - сборщик мусора:   tickers(), has_ticker(), remove();
   - WebSocketManager: put_data().
 """
 import threading
@@ -66,6 +66,12 @@ class TickerPool:
         # Запись - уже без блокировки пула: у тикера своя
         ticker.put_data(bid, ask, last)
         return True
+
+    def has_ticker(self, symbol: str) -> bool:
+        """Есть ли в пуле тикер символа (для сборщика мусора: сирота это
+        или уже нет)."""
+        with self._lock:
+            return symbol in self._tickers
 
     def tickers(self) -> list[object]:
         """Копия списка тикеров (для сборщика мусора). Перебирать сам
