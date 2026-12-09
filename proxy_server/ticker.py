@@ -15,9 +15,10 @@
   CLOSED      - конец: отписан или подписаться не смог.
 
 Для тикер-менеджера:
-  get_price() - цена. TickerClosed - тикер закрыт: убрать его из пула и
-                взять у пула новый. TickerError - цену дать не удалось
-                (подписка не получилась или не дождались).
+  get_price() - (PRICE, цена) или (CLOSED, None). CLOSED - штатная
+                ситуация: тикер закрыт, убрать его из пула и взять у пула
+                новый. TickerError (исключение) - настоящая ошибка: цену
+                дать не удалось (подписка не получилась или не дождались).
 Для сборщика мусора:
   idle_time(), close().
 Для пула (данные из WebSocketManager):
@@ -41,8 +42,9 @@ class TickerState(Enum):
     CLOSED = "closed"
 
 
-class TickerClosed(Exception):
-    """Тикер закрыт: убрать его из пула и взять у пула новый."""
+# Коды ответа get_price()
+PRICE = "price"     # цена есть
+CLOSED = "closed"   # тикер закрыт: убрать из пула, взять у пула новый
 
 
 class TickerError(Exception):
@@ -87,12 +89,14 @@ class Ticker:
 
     # ------------------------------------------------------------ цена
 
-    def get_price(self) -> dict:
+    def get_price(self) -> tuple[str, dict | None]:
         """Цена. «Новый» - подписаться (в потоке этого запроса), «занят»
         подпиской или закрытием - ждать, «готов» и мёртв - закрыть.
 
-        TickerClosed - тикер закрыт, взять у пула новый.
-        TickerError  - цену дать не удалось."""
+        (PRICE, цена)  - цена есть.
+        (CLOSED, None) - тикер закрыт (или только что закрыт как мёртвый):
+                         убрать его из пула, взять у пула новый.
+        TickerError    - цену дать не удалось."""
         deadline = time.time() + self.WAIT_TIMEOUT
 
         while True:
@@ -102,10 +106,10 @@ class Ticker:
 
             if action == "price":
                 with self._lock:
-                    return self._price()
+                    return PRICE, self._price()
 
             if action == "closed":
-                raise TickerClosed(f"{self.symbol}: тикер закрыт")
+                return CLOSED, None
 
             if action == "subscribe":
                 self._subscribe()      # не вышло - TickerError
@@ -113,7 +117,7 @@ class Ticker:
 
             if action == "close":
                 self._unsubscribe()
-                raise TickerClosed(f"{self.symbol}: тикер был мёртв, закрыт")
+                return CLOSED, None
 
             # "wait": подписывает или закрывает другой запрос
             if time.time() >= deadline:
