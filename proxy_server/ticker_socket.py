@@ -1,51 +1,40 @@
-"""Сокет тикеров: pybit WebSocket и всё, что с ним делается.
+"""Сокет тикеров: держит корову и меняет её.
 
 ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
 Пока нигде не используется. Вырос из коровника (cowshed.py), но без вёдер:
 куда раскладывать данные по символам, решает пул. Сокет отдаёт всё
 пришедшее в одну функцию on_data(symbol, bid, ask, last).
 
-Сокет сам ничего не решает: когда его менять, решает сторож.
+Корова (cow.py) - обёртка над pybit WebSocket. Сокет pybit не видит.
+Сокет сам ничего не решает: когда менять корову, решает сторож.
 
 Для WebSocketManager (а через него - для тикеров):
-  subscribe(symbol)   - True: подписка отправлена (или уже была на этом
-                        сокете). False: сейчас нельзя - сокета нет, не
-                        подключён или его как раз меняют (штатно, тикер
-                        повторит).
-  unsubscribe(symbol) - True: отписан (или на этом сокете подписки и не
-                        было). False: подтверждения не дождались за
-                        UNSUBSCRIBE_TIMEOUT.
+  subscribe(symbol)   - True: подписка отправлена (или уже была у этой
+                        коровы). False: сейчас нельзя - коровы нет, не
+                        подключена, её как раз меняют или pybit завис
+                        (штатно, тикер повторит).
+  unsubscribe(symbol) - True: отписан (или у этой коровы подписки и не
+                        было). False: подтверждения не дождались.
 Для сторожа:
-  has_socket(), is_connected(), last_data_time(),
-  replace() - True: новый сокет заведён. False: не создался (штатно,
-              сторож повторит; сокета пока нет).
-  number    - номер текущего сокета (растёт при каждой замене).
+  has_cow(), is_connected(), last_data_time(),
+  replace() - True: новая корова заведена. False: не создалась (штатно,
+              сторож повторит; коровы пока нет).
+  number    - номер текущей коровы (растёт при каждой замене).
 Остановка proxy: close().
 
-Исключения pybit, кроме перечисленных штатных случаев, не ловятся: это
-настоящие ошибки.
-
 Две блокировки:
-  _lock       - поля (сокет, номер, время данных); держится мгновенно;
-  _pybit_lock - всё, что трогает pybit-сокет, строго по одному: подписка,
-                отписка, снятие сокета при замене (в pybit словарь подписок
-                не защищён: одновременные подписка и отписка могут его
-                сломать).
-
-Вызов pybit может зависнуть (ticker_stream ждёт подключения без
-ограничения по времени). Поэтому каждый вызов идёт в отдельном коротком
-потоке, ждём его не дольше PYBIT_CALL_TIMEOUT. Не уложился - поток
-бросаем (убить поток в Python нельзя), _pybit_lock освобождается,
-в Telegram - сообщение со счётчиком брошенных потоков. Брошенный поток
-безвреден: данные старого сокета выбрасываются по номеру.
+  _lock      - поля (корова, номер, время данных); держится мгновенно;
+  _cow_lock  - всё, что трогает корову, строго по одному: подписка,
+               отписка, снятие коровы при замене (в pybit словарь подписок
+               не защищён). Держится не дольше Cow.CALL_TIMEOUT: корова
+               сама ограничивает свои вызовы по времени.
 """
 import threading
 import time
 from functools import partial
 from typing import Callable
 
-from pybit.unified_trading import WebSocket
-
+from prog.proxy_server.cow import Cow
 from prog.proxy_server.timed_call import TimedCaller
 
 
@@ -53,39 +42,36 @@ from prog.proxy_server.timed_call import TimedCaller
 OnData = Callable[[str, float, float, float], None]
 
 
-def _create_bybit_websocket():
-    return WebSocket(channel_type="linear", testnet=False)
-
-
 class TickerSocket:
-    CLOSE_TIMEOUT = 5.0         # сколько ждём закрытия старого сокета, с
     UNSUBSCRIBE_TIMEOUT = 5.0   # сколько ждём подтверждения отписки, с
-    PYBIT_CALL_TIMEOUT = 5.0    # сколько ждём вызов pybit, с
 
     def __init__(
         self,
         logger,
         on_data: OnData,
         alert: Callable[[str, str], bool],
-        create_websocket: Callable[[], object] = _create_bybit_websocket,
+        create_cow: Callable[..., Cow] = Cow,
     ):
+        """create_cow(timed, logger, alert) - завести корову (для тестов
+        подменяется)."""
         self.logger = logger
         self._on_data = on_data
         self.alert = alert
-        self._create_websocket = create_websocket
+        self._create_cow = create_cow
 
-        self._lock = threading.Lock()
-        self._pybit_lock = threading.Lock()
-
-        self._websocket = None
-        self._number = 0
-        self._last_data = time.time()
-        # Вызовы pybit с ограничением времени; помнит брошенные потоки
+        # Общий для всех коров: счёт зависших потоков - по всем вместе
         self._timed = TimedCaller()
 
-        # Первый сокет: не создался при старте proxy - настоящая ошибка
-        self._websocket = self._create_websocket()
-        self.logger.info("[TICKER WS] сокет №0 создан")
+        self._lock = threading.Lock()
+        self._cow_lock = threading.Lock()
+
+        self._cow: Cow | None = None
+        self._number = 0
+        self._last_data = time.time()
+
+        # Первая корова: не создалась при старте proxy - настоящая ошибка
+        self._cow = self._new_cow()
+        self.logger.info("[TICKER WS] корова №0 заведена")
 
     # ------------------------------------------------------------ подписка
 
@@ -95,112 +81,107 @@ class TickerSocket:
             return self._number
 
     def subscribe(self, symbol: str) -> bool:
-        """Отправить подписку. True - отправлена или уже есть на этом сокете.
+        """Отправить подписку. True - отправлена или уже есть у этой коровы.
         False - сейчас нельзя (штатно)."""
         with self._lock:
-            websocket = self._websocket
+            cow = self._cow
             number = self._number
 
-        if websocket is None:
+        if cow is None:
             return False
 
-        # pybit.ticker_stream ждёт подключения БЕЗ ограничения по времени.
-        # На мёртвом сокете он завис бы навсегда - проверяем заранее.
-        if not self._is_connected(websocket):
-            return False
-
-        topic = self._topic(symbol)
-        with self._pybit_lock:
+        with self._cow_lock:
             with self._lock:
                 if self._number != number:
-                    return False        # сокет заменили, пока мы шли сюда
+                    return False        # корову заменили, пока мы шли сюда
 
-            if topic in websocket.get_subscription_topics():
+            if cow.has_subscription(symbol):
                 # Подписка осталась от прошлого тикера (сирота): данные по
                 # ней уже идут в on_data, а значит, и в новый тикер
                 self.logger.info(
-                    f"[TICKER WS] {symbol}: уже подписан на сокете №{number}"
+                    f"[TICKER WS] {symbol}: уже подписан у коровы №{number}"
                 )
                 return True
 
-            return self._pybit_subscribe(websocket, symbol, number)
+            # Сообщения этой подписки - в _on_message с номером этой коровы
+            on_message_of_this_cow = partial(self._on_message, number=number)
+            return cow.send_subscription(symbol, on_message_of_this_cow)
 
     def unsubscribe(self, symbol: str) -> bool:
         """Отписать. True - отписан (или подписки здесь и не было).
         False - подтверждения не дождались."""
         with self._lock:
-            websocket = self._websocket
+            cow = self._cow
 
-        if websocket is None:
-            return True                 # сокета нет - и подписки нет
+        if cow is None:
+            return True                 # коровы нет - и подписки нет
 
-        topic = self._topic(symbol)
-        with self._pybit_lock:
-            if topic not in websocket.get_subscription_topics():
-                return True             # на этом сокете подписки нет
-            if not self._pybit_unsubscribe(websocket, topic):
+        with self._cow_lock:
+            if not cow.has_subscription(symbol):
+                return True             # у этой коровы подписки нет
+            if not cow.send_unsubscription(symbol):
                 return False
 
-        # Ждём подтверждения уже без блокировки: Bybit ответит, и pybit
-        # уберёт топик из своих подписок
+        # Ждём подтверждения уже без блокировки: Bybit ответит, и подписка
+        # у коровы пропадёт
         deadline = time.time() + self.UNSUBSCRIBE_TIMEOUT
         while time.time() < deadline:
-            if topic not in websocket.get_subscription_topics():
+            if not cow.has_subscription(symbol):
                 return True
             time.sleep(0.1)
         return False
 
     # ------------------------------------------------------------ сторожу
 
-    def has_socket(self) -> bool:
-        """Сокет есть (нет - прошлая замена не удалась)."""
+    def has_cow(self) -> bool:
+        """Корова есть (нет - прошлая замена не удалась)."""
         with self._lock:
-            return self._websocket is not None
+            return self._cow is not None
 
     def is_connected(self) -> bool:
-        """pybit считает сокет подключённым."""
+        """Корова есть и подключена."""
         with self._lock:
-            websocket = self._websocket
-        return websocket is not None and self._is_connected(websocket)
+            cow = self._cow
+        return cow is not None and cow.is_connected()
 
     def last_data_time(self) -> float:
-        """Когда текущий сокет последний раз дал данные (по любому символу).
-        После замены - время создания нового сокета."""
+        """Когда текущая корова последний раз дала данные (по любому
+        символу). После замены - время заведения новой коровы."""
         with self._lock:
             return self._last_data
 
     def replace(self) -> bool:
-        """Заменить сокет: новый номер, закрыть старый (не дольше
-        CLOSE_TIMEOUT), завести новый. False - новый не создался, сокета
-        пока нет (has_socket() False), сторож повторит."""
-        # Под _pybit_lock: не посреди чьей-то подписки или отписки
-        with self._pybit_lock:
+        """Заменить корову: новый номер, закрыть старую, завести новую.
+        False - новая не завелась, коровы пока нет (has_cow() False),
+        сторож повторит."""
+        # Под _cow_lock: не посреди чьей-то подписки или отписки
+        with self._cow_lock:
             with self._lock:
-                old = self._websocket
-                self._websocket = None
+                old = self._cow
+                self._cow = None
                 self._number += 1
                 number = self._number
 
         if old is not None:
-            self._close_websocket(old)
+            old.close()
 
         try:
-            new = self._create_websocket()
+            new = self._new_cow()
         except Exception as e:
-            self.logger.error(f"[TICKER WS] сокет №{number} не создан: {e!r}")
+            self.logger.error(f"[TICKER WS] корова №{number} не заведена: {e!r}")
             return False
 
         with self._lock:
-            self._websocket = new
+            self._cow = new
             self._last_data = time.time()
 
-        self.logger.info(f"[TICKER WS] сокет №{number} создан")
+        self.logger.info(f"[TICKER WS] корова №{number} заведена")
         return True
 
     # ------------------------------------------------------------ данные
 
     def _on_message(self, message, number: int) -> None:
-        """Callback pybit (его поток). Данные старого сокета - выбросить."""
+        """Callback pybit (его поток). Данные старой коровы - выбросить."""
         try:
             data = message["data"]
             symbol = data["symbol"]
@@ -219,89 +200,17 @@ class TickerSocket:
         # Дальше - без блокировки сокета
         self._on_data(symbol, bid, ask, last)
 
-    # ------------------------------------------------------------ pybit
+    # ------------------------------------------------------------ внутреннее
 
-    def _pybit_subscribe(self, websocket, symbol: str, number: int) -> bool:
-        """pybit ticker_stream не дольше PYBIT_CALL_TIMEOUT. True - подписка
-        отправлена. False - pybit завис (поток брошен). Исключение pybit -
-        настоящая ошибка, идёт дальше. number - номер сокета: по нему потом
-        выбрасываются сообщения старого сокета."""
-        # Сообщения этой подписки - в _on_message с номером этого сокета
-        on_message_of_this_socket = partial(self._on_message, number=number)
-        send_subscription = partial(
-            websocket.ticker_stream,
-            symbol=symbol,
-            callback=on_message_of_this_socket,
-        )
-        if self._timed.run(
-            send_subscription, self.PYBIT_CALL_TIMEOUT, "TickerWSSubscribe"
-        ):
-            return True
-        self._report_hung(f"подписка {symbol}")
-        return False
-
-    def _pybit_unsubscribe(self, websocket, topic: str) -> bool:
-        """pybit unsubscribe не дольше PYBIT_CALL_TIMEOUT. True - отписка
-        отправлена. False - pybit завис (поток брошен)."""
-        send_unsubscription = partial(websocket.unsubscribe, topic)
-        if self._timed.run(
-            send_unsubscription, self.PYBIT_CALL_TIMEOUT, "TickerWSUnsubscribe"
-        ):
-            return True
-        self._report_hung(f"отписка {topic}")
-        return False
-
-    def _report_hung(self, what: str) -> None:
-        """Вызов pybit завис: лог и Telegram."""
-        hung = self._timed.hung_now()
-        self.logger.error(
-            f"[TICKER WS] {what}: pybit не ответил за "
-            f"{self.PYBIT_CALL_TIMEOUT:g} с - поток брошен "
-            f"(сейчас висит: {hung})"
-        )
-        self.alert(
-            "ticker_ws_hung",
-            f"⚠️ proxy: вызов pybit завис ({what}), поток брошен.\n"
-            f"Сейчас висит потоков: {hung}.\n"
-            f"Работа продолжается; при удобном случае перезапусти proxy, "
-            f"чтобы их убрать.",
-        )
-
-    @staticmethod
-    def _topic(symbol: str) -> str:
-        return f"tickers.{symbol}"
-
-    @staticmethod
-    def _is_connected(websocket) -> bool:
-        try:
-            return bool(websocket.is_connected())
-        except Exception:
-            return False
-
-    def _close_websocket(self, websocket) -> None:
-        """exit() у pybit может зависнуть на мёртвом сокете: ждём его не
-        дольше CLOSE_TIMEOUT, потом бросаем. Ошибка закрытия - только в
-        лог: сокет всё равно выбрасываем."""
-        try:
-            closed = self._timed.run(
-                websocket.exit, self.CLOSE_TIMEOUT, "TickerWSClose"
-            )
-        except Exception as e:
-            self.logger.warning(f"[TICKER WS] ошибка при закрытии: {e!r}")
-            return
-
-        if not closed:
-            self.logger.warning(
-                f"[TICKER WS] старый сокет не закрылся за "
-                f"{self.CLOSE_TIMEOUT:g} с - бросаем его"
-            )
+    def _new_cow(self) -> Cow:
+        return self._create_cow(self._timed, self.logger, self.alert)
 
     # ------------------------------------------------------------ остановка
 
     def close(self) -> None:
-        """Закрыть сокет при остановке proxy (сторожа останавливают раньше)."""
+        """Закрыть корову при остановке proxy (сторожа останавливают раньше)."""
         with self._lock:
-            websocket = self._websocket
-            self._websocket = None
-        if websocket is not None:
-            self._close_websocket(websocket)
+            cow = self._cow
+            self._cow = None
+        if cow is not None:
+            cow.close()
