@@ -6,8 +6,11 @@
 Здесь только как это делается.
 
 От WebSocketManager нужно только:
-  subscribe(symbol)   - отправить подписку; не получилось - исключение;
-  unsubscribe(symbol) - отписать (ждёт подтверждения не дольше 5 с).
+  subscribe(symbol)   - отправить подписку: True - отправлена, False - нельзя
+                        сейчас (сокета нет, не подключён, меняют) - штатно;
+  unsubscribe(symbol) - отписать: True - подтверждено, False - подтверждения
+                        не дождались за 5 с (считаем отписанным).
+Исключение из WebSocketManager - настоящая ошибка, здесь не ловится.
 Данные по подписке WebSocketManager кладёт через пул в TickerData тикера:
 по ним здесь и видно, что подписка заработала.
 """
@@ -33,12 +36,10 @@ class TickerSubscription:
         (неудачная подписка уже убрана)."""
         for attempt in range(1, self.ATTEMPTS + 1):
             started = time.time()
-            try:
-                self.websocket_manager.subscribe(self.symbol)
-            except Exception as e:
+            if not self.websocket_manager.subscribe(self.symbol):
                 self.logger.warning(
                     f"[TICKER] {self.symbol}: попытка "
-                    f"{attempt}/{self.ATTEMPTS}: {e!r}"
+                    f"{attempt}/{self.ATTEMPTS}: подписку сейчас не отправить"
                 )
                 time.sleep(self.RETRY_PAUSE)
                 continue
@@ -59,11 +60,12 @@ class TickerSubscription:
         return False
 
     def unsubscribe(self) -> None:
-        """Отписать. Ошибку - только в лог: считаем, что отписались."""
-        try:
-            self.websocket_manager.unsubscribe(self.symbol)
-        except Exception as e:
-            self.logger.warning(f"[TICKER] {self.symbol}: отписка: {e!r}")
+        """Отписать. Не подтвердили - только в лог: считаем, что отписались."""
+        if not self.websocket_manager.unsubscribe(self.symbol):
+            self.logger.warning(
+                f"[TICKER] {self.symbol}: отписка не подтверждена - "
+                f"считаем отписанным"
+            )
 
     def _wait_first_data(self, started: float) -> bool:
         deadline = started + self.FIRST_DATA_TIMEOUT

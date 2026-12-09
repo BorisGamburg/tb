@@ -153,7 +153,8 @@ class Ticker:
 
     def _subscribe(self) -> None:
         """Только тот, кто перевёл NEW -> SUBSCRIBING.
-        Удалось - READY. Не удалось - CLOSED и TickerError."""
+        Удалось - READY. Не удалось - CLOSED и TickerError.
+        Исключение из подписки (настоящая ошибка) - CLOSED и оно же дальше."""
         ok = False
         try:
             ok = self._subscription.subscribe()
