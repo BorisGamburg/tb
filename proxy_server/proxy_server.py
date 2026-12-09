@@ -5,7 +5,7 @@ from prog.proxy_server.registry_mng import ManagerRegistry
 from prog.proxy_server.balance_mng import BalanceMng
 from prog.proxy_server.pos_mng import PositionMng
 from prog.proxy_server.active_order_mng import ActiveOrderMng
-from prog.proxy_server.ticker_mng import TickerManager
+from prog.proxy_server.tickers.ticker_manager import TickerManager
 from prog.proxy_server.execution_recorder import ExecutionRecorder
 from prog.proxy_server.cashflow_mng import CashflowMng
 
