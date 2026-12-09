@@ -88,6 +88,10 @@ class BybitFeed:
         пропадает, когда Bybit её подтвердит."""
         return self._topic(symbol) in self._websocket.get_subscription_topics()
 
+    def subscription_count(self) -> int:
+        """Сколько подписок у feed (по учёту pybit)."""
+        return len(self._websocket.get_subscription_topics())
+
     # ------------------------------------------------------------ состояние
 
     def is_connected(self) -> bool:

@@ -20,7 +20,11 @@ pybit не видит. Сам ничего не решает: когда мен�
   has_subscription(symbol) - есть ли подписка у текущего feed (тикер
                         проверяет это перед тем, как отдать цену).
 Для сторожа:
-  has_feed(), is_connected(), last_data_time(),
+  has_feed(), is_connected(), subscription_count(),
+  last_data_time()     - когда пришли последние данные;
+  last_activity_time() - последние данные или последняя отправленная
+                         подписка (по нему сторож судит, молчит ли feed:
+                         новая подписка даёт feed время прислать данные),
   replace() - True: новый feed заведён. False: не создался (штатно,
               сторож повторит; feed пока нет).
   number    - номер текущего feed (растёт при каждой замене).
@@ -71,7 +75,8 @@ class LiveTickerFeed:
 
         self._feed: BybitFeed | None = None
         self._number = 0
-        self._last_data = time.time()
+        self._last_data = time.time()       # последние данные
+        self._last_activity = time.time()   # последние данные или подписка
 
         # Первый feed: не создался при старте proxy - настоящая ошибка
         self._feed = self._new_feed()
@@ -109,7 +114,14 @@ class LiveTickerFeed:
 
             # Сообщения этой подписки - в _on_message с номером этого feed
             on_message_of_this_feed = partial(self._on_message, number=number)
-            return feed.send_subscription(symbol, on_message_of_this_feed)
+            sent = feed.send_subscription(symbol, on_message_of_this_feed)
+
+        if sent:
+            # Новая подписка: дать feed время прислать данные, прежде чем
+            # сторож сочтёт его молчащим
+            with self._lock:
+                self._last_activity = time.time()
+        return sent
 
     def unsubscribe(self, symbol: str) -> bool:
         """Отписать. True - отписан (или подписки здесь и не было).
@@ -155,11 +167,23 @@ class LiveTickerFeed:
             feed = self._feed
         return feed is not None and feed.is_connected()
 
+    def subscription_count(self) -> int:
+        """Сколько подписок у текущего feed (нет feed - 0)."""
+        with self._lock:
+            feed = self._feed
+        return feed.subscription_count() if feed is not None else 0
+
     def last_data_time(self) -> float:
         """Когда текущий feed последний раз дал данные (по любому
-        символу). После замены - время заведения нового feed."""
+        символу)."""
         with self._lock:
             return self._last_data
+
+    def last_activity_time(self) -> float:
+        """Последние данные или последняя отправленная подписка. После
+        замены - время заведения нового feed."""
+        with self._lock:
+            return self._last_activity
 
     def replace(self) -> bool:
         """Заменить feed: новый номер, закрыть старый, завести новый.
@@ -184,7 +208,7 @@ class LiveTickerFeed:
 
         with self._lock:
             self._feed = new
-            self._last_data = time.time()
+            self._last_activity = time.time()
 
         self.logger.info(f"[TICKER WS] feed №{number} заведён")
         return True
@@ -206,7 +230,9 @@ class LiveTickerFeed:
         with self._lock:
             if number != self._number:
                 return
-            self._last_data = time.time()
+            now = time.time()
+            self._last_data = now
+            self._last_activity = now
 
         # Дальше - без блокировки
         self._on_data(symbol, bid, ask, last)
