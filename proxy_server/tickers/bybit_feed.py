@@ -1,7 +1,7 @@
 """BybitFeed: поток данных с Bybit в реальном времени - обёртка над одним
 pybit WebSocket.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model_v2.md).
 
 Здесь собрано всё, что касается именно pybit, и все его странности:
   - ticker_stream ждёт подключения без ограничения по времени - на
@@ -23,7 +23,7 @@ from typing import Callable
 
 from pybit.unified_trading import WebSocket
 
-from prog.proxy_server.timed_call import TimedCaller
+from prog.utils.timed_call import TimedCaller
 
 
 def _create_bybit_websocket():

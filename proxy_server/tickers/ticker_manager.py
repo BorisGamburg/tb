@@ -1,6 +1,6 @@
 """Тикер-менеджер новой модели: цены для ботов.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model_v2.md).
 Пока нигде не используется: proxy работает со старым ticker_mng.py.
 Точка входа та же - get(symbol), чтобы подключить заменой одного импорта.
 
@@ -15,10 +15,10 @@ get(symbol): взять тикер у пула, спросить цену. «З�
 """
 from typing import Callable
 
-from prog.proxy_server.feed_manager import FeedManager
-from prog.proxy_server.garbage_collector import GarbageCollector
-from prog.proxy_server.ticker import PRICE, Ticker, TickerError
-from prog.proxy_server.ticker_pool import TickerPool
+from prog.proxy_server.tickers.feed_manager import FeedManager
+from prog.proxy_server.tickers.garbage_collector import GarbageCollector
+from prog.proxy_server.tickers.ticker import PRICE, Ticker, TickerError
+from prog.proxy_server.tickers.ticker_pool import TickerPool
 
 
 class TickerManager:

@@ -2,7 +2,7 @@
 соединение с Bybit) и меняет его, когда тот умер. Снаружи - один
 бессмертный поток тикеров, хотя внутри соединения меняются.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model_v2.md).
 Пока нигде не используется. Вырос из коровника (cowshed.py), но без вёдер:
 куда раскладывать данные по символам, решает пул. LiveTickerFeed отдаёт всё
 пришедшее в одну функцию on_data(symbol, bid, ask, last).
@@ -42,8 +42,8 @@ import time
 from functools import partial
 from typing import Callable
 
-from prog.proxy_server.bybit_feed import BybitFeed
-from prog.proxy_server.timed_call import TimedCaller
+from prog.proxy_server.tickers.bybit_feed import BybitFeed
+from prog.utils.timed_call import TimedCaller
 
 
 # Куда LiveTickerFeed отдаёт данные: on_data(symbol, bid, ask, last)

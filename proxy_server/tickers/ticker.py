@@ -1,6 +1,6 @@
 """Тикер: подписка и данные одного символа.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model.md).
 Пока нигде не используется.
 
 Тикер - машина состояний. Как хранить данные, знает TickerData
@@ -32,8 +32,8 @@ import threading
 import time
 from enum import Enum
 
-from prog.proxy_server.ticker_data import TickerData
-from prog.proxy_server.ticker_subscription import TickerSubscription
+from prog.proxy_server.tickers.ticker_data import TickerData
+from prog.proxy_server.tickers.ticker_subscription import TickerSubscription
 
 
 class TickerState(Enum):

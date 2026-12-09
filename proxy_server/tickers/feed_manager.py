@@ -1,6 +1,6 @@
 """FeedManager: живой поток тикеров, его сторож и сироты - вместе.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model_v2.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model_v2.md).
 Пока нигде не используется.
 
 Почти без логики, только связывает:
@@ -17,9 +17,9 @@
 """
 from typing import Callable
 
-from prog.proxy_server.feed_watchman import FeedWatchman
-from prog.proxy_server.live_ticker_feed import LiveTickerFeed
-from prog.proxy_server.orphan_list import OrphanList
+from prog.proxy_server.tickers.feed_watchman import FeedWatchman
+from prog.proxy_server.tickers.live_ticker_feed import LiveTickerFeed
+from prog.proxy_server.tickers.orphan_list import OrphanList
 
 
 class FeedManager:

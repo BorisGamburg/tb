@@ -1,6 +1,6 @@
 """Подписка тикера: подписаться (с повторами) и отписаться.
 
-ЧЕРНОВИК новой модели тикеров (proxy_server/ticker_model.md).
+ЧЕРНОВИК новой модели тикеров (proxy_server/tickers/ticker_model.md).
 
 Состояний нет: кто и когда подписывает или отписывает, решает тикер.
 Здесь только как это делается.
@@ -17,7 +17,7 @@
 """
 import time
 
-from prog.proxy_server.ticker_data import TickerData
+from prog.proxy_server.tickers.ticker_data import TickerData
 
 
 class TickerSubscription:
