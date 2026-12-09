@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QGraphicsItem, QGraphicsRectItem
 
 
 class LevelItem(QGraphicsRectItem):
-    def __init__(self, price, qty, y, x, width):
+    def __init__(self, index, price, qty, y, x, width):
         super().__init__(
             0,
             -1,
@@ -11,6 +11,7 @@ class LevelItem(QGraphicsRectItem):
             2,
         )
 
+        self.index = index
         self.price = price
         self.qty = qty
 

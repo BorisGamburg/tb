@@ -38,14 +38,36 @@ def confirm_merge(scene, window, config_path, config):
     if not selected_items:
         return
 
-    selected_levels = [
-        (item.price, item.qty)
-        for item in selected_items
-    ]
+    entries = config["stack"]["entries"]
+
+    # Индексы записей стека, выделенных на графике
+    selected_indexes = sorted({item.index for item in selected_items})
+
+    if len(selected_indexes) < 2:
+        return
+
+    # Проверка, что график не устарел: на месте индекса та же запись
+    for item in selected_items:
+        entry = entries[item.index] if item.index < len(entries) else None
+
+        if (
+            entry is None
+            or entry["price"] != item.price
+            or entry["qty"] != item.qty
+        ):
+            QMessageBox.warning(
+                window,
+                "Объединение уровней",
+                "График не совпадает с конфигом. "
+                "Перерисуйте график (Zoom) и выделите уровни заново.",
+            )
+            return
+
+    selected_entries = [entries[i] for i in selected_indexes]
 
     message = (
         f"Вы действительно хотите объединить "
-        f"эти {len(selected_levels)} уровня?"
+        f"эти {len(selected_entries)} уровня?"
     )
 
     result = QMessageBox.question(
@@ -57,22 +79,17 @@ def confirm_merge(scene, window, config_path, config):
     )
 
     if result == QMessageBox.StandardButton.Ok:
-        average_price, total_qty = merge_levels(selected_levels)
-
-        # Множество цен выделенных уровней для быстрого поиска и удаления
-        prices_to_remove = {price for price, qty in selected_levels}
+        merged = merge_entries(selected_entries)
 
         # Оставляем только те уровни, которые НЕ были выделены
+        indexes_to_remove = set(selected_indexes)
         new_entries = [
-            entry for entry in config["stack"]["entries"]
-            if entry["price"] not in prices_to_remove
+            entry for i, entry in enumerate(entries)
+            if i not in indexes_to_remove
         ]
 
         # Добавляем объединенный уровень
-        new_entries.append({
-            "price": average_price,
-            "qty": total_qty
-        })
+        new_entries.append(merged)
 
         # Сортируем уровни по убыванию цены (опционально, для порядка в конфиге)
         new_entries.sort(key=lambda x: x["price"], reverse=True)
@@ -81,24 +98,32 @@ def confirm_merge(scene, window, config_path, config):
         config["stack"]["entries"] = new_entries
         save_config(config_path, config)
 
-        print(f"Обновлено! Объединенный уровень: {average_price}, qty: {total_qty}")
+        print(
+            f"Обновлено! Объединенный уровень: {merged['price']}, "
+            f"qty: {merged['qty']}, fee: {merged['fee']}, "
+            f"initial_qty: {merged['initial_qty']}"
+        )
         print(f"Конфиг {config_path} успешно сохранен.")
 
-def merge_levels(levels):
-    total_qty = sum(
-        qty
-        for price, qty in levels
-    )
+
+def merge_entries(entries):
+    # Та же формула, что в StackMng.build_merged_level бота
+    total_qty = sum(entry["qty"] for entry in entries)
+
+    if total_qty <= 0:
+        raise ValueError("Merged level has zero quantity")
 
     average_price = (
-        sum(
-            price * qty
-            for price, qty in levels
-        )
+        sum(entry["price"] * entry["qty"] for entry in entries)
         / total_qty
     )
 
-    return average_price, total_qty
+    return {
+        "price": average_price,
+        "qty": total_qty,
+        "fee": sum(entry["fee"] for entry in entries),
+        "initial_qty": sum(entry["initial_qty"] for entry in entries),
+    }
 
 
 def set_chart_params():

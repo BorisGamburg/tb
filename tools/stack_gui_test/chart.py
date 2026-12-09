@@ -195,10 +195,11 @@ def create_levels(
 ):
     label_items = []
 
-    for price, qty in levels:
+    for index, (price, qty) in enumerate(levels):
         y = price_to_y(price)
 
         level = LevelItem(
+            index=index,
             price=price,
             qty=qty,
             y=y,
