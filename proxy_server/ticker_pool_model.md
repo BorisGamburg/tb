@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart LR
-    TM["тикер-менеджер\n(воркеры, запросы ботов)"] -->|"get_or_create_ticker()"| P
+    TM["тикер-менеджер\n(воркеры, запросы ботов)"] -->|"get_ticker()"| P
     TM -->|"remove()"| P
     GC["сборщик мусора\n(свой поток)"] -->|"tickers()"| P
     GC -->|"remove()"| P
@@ -19,25 +19,25 @@ flowchart LR
         L["блокировка пула"]
     end
 
-    P -.->|"create_ticker(symbol)\nпередан тикер-менеджером"| T["новый тикер\n«занят», без подписки"]
+    P -.->|"create_ticker(symbol)\nпередан тикер-менеджером"| T["тикер «новый»\nбез подписки"]
     P -.->|"ticker.put_data()"| T2["тикер символа"]
 ```
 
-## 2. get_or_create_ticker(symbol)
+## 2. get_ticker(symbol)
 
-Всё внутри одной блокировки: «посмотреть» и «положить» не разорвать.
+Всё внутри одной блокировки: «посмотреть» и «положить» не разорвать. Создан тикер или найден - снаружи не видно и не важно.
 
 ```mermaid
 flowchart TD
-    S(["get_or_create_ticker(symbol)"]) --> LK
+    S(["get_ticker(symbol)"]) --> LK
     subgraph LK["под блокировкой пула"]
         F{"тикер символа\nв словаре?"}
-        F -->|да| R1["вернуть (тикер, False)"]
-        F -->|нет| C["create_ticker(symbol)\n(мгновенно: «занят», без подписки)"]
+        F -->|нет| C["create_ticker(symbol)\n(мгновенно: «новый», без подписки)"]
         C --> PUT["положить в словарь"]
-        PUT --> R2["вернуть (тикер, True)"]
+        F -->|да| R
+        PUT --> R["вернуть тикер"]
     end
-    R2 --> N(["кто получил True,\nтот подписывает: ticker.subscribe()"])
+    R --> N(["дальше тикер-менеджер спрашивает\nticker.get_price(), а подписку\nтикер оформит сам"])
 ```
 
 ## 3. remove(symbol, ticker)
@@ -82,6 +82,8 @@ flowchart TD
 
 ## 6. Два запроса одного символа одновременно
 
+Пул выдаёт обоим один и тот же тикер. Кто из них подпишет тикер - решает сам тикер (это уже не забота пула).
+
 ```mermaid
 sequenceDiagram
     participant A as воркер A
@@ -89,30 +91,31 @@ sequenceDiagram
     participant P as пул
     participant T as тикер ARIAUSDT
 
-    A->>P: get_or_create_ticker(ARIAUSDT)
+    A->>P: get_ticker(ARIAUSDT)
     rect rgba(150,150,250,0.15)
     Note over P: блокировка пула у A
     P->>P: нет в словаре
-    P->>T: create_ticker() - «занят»
+    P->>T: create_ticker() - «новый»
     P->>P: положить
-    P-->>A: (T, True)
+    P-->>A: T
     end
 
-    B->>P: get_or_create_ticker(ARIAUSDT)
+    B->>P: get_ticker(ARIAUSDT)
     Note over B,P: B ждал блокировку, пока её держал A
     rect rgba(150,150,250,0.15)
     Note over P: блокировка пула у B
     P->>P: есть в словаре
-    P-->>B: (T, False)
+    P-->>B: T (тот же)
     end
 
-    A->>T: subscribe() - подписывает только A
-    Note over B: B видит «занят» и ждёт
+    A->>T: get_price()
+    B->>T: get_price()
+    Note over T: дальше - внутри тикера:<br/>первый подписывает, второй ждёт
 ```
 
 ## 7. Зачем remove проверяет «именно этот тикер»
 
-Это страховка. По логике тикер убирает только тот, кто его закрыл (`close()` вернул True) или создал и не смог подписать, то есть ровно один. Но если где-то в логике ошибка и remove для старого тикера придёт с опозданием, когда на его месте уже новый, он не должен убрать новый тикер.
+Это страховка. По логике тикер убирает ровно один участник: тот, у кого `close()` вернул True, или тот, кому тикер ответил «подписаться не удалось». Но если где-то в логике ошибка и remove для старого тикера придёт с опозданием, когда на его месте уже новый, он не должен убрать новый тикер.
 
 ```mermaid
 sequenceDiagram
@@ -125,9 +128,9 @@ sequenceDiagram
     Note over P: в пуле: ARIAUSDT → T1
     A->>P: remove(ARIAUSDT, T1)
     P-->>A: True (T1 убран)
-    A->>P: get_or_create_ticker(ARIAUSDT)
+    A->>P: get_ticker(ARIAUSDT)
     P->>T2: создать
-    P-->>A: (T2, True)
+    P-->>A: T2
     Note over P: в пуле: ARIAUSDT → T2
 
     GC->>P: remove(ARIAUSDT, T1) - опоздал

@@ -11,7 +11,7 @@
 отписки, ни ожидания. Блокировка держится доли миллисекунды.
 
 Кто пользуется:
-  - тикер-менеджер:   get_or_create_ticker(), remove();
+  - тикер-менеджер:   get_ticker(), remove();
   - сборщик мусора:   tickers(), remove();
   - WebSocketManager: put_data().
 """
@@ -22,29 +22,27 @@ from typing import Callable
 class TickerPool:
     def __init__(self, create_ticker: Callable[[str], object]):
         """create_ticker(symbol) - создать тикер. Должен быть мгновенным:
-        он вызывается под блокировкой пула. Тикер создаётся «занятым» и без
-        подписки; подписывает его тот, кто его создал (ticker.subscribe())."""
+        он вызывается под блокировкой пула. Тикер создаётся «новым», без
+        подписки и без потоков; подписку он оформляет сам, когда у него
+        первый раз спросят цену."""
         self._create_ticker = create_ticker
 
         # Защищает только словарь: какие тикеры есть в пуле
         self._lock = threading.Lock()
         self._tickers: dict[str, object] = {}
 
-    def get_or_create_ticker(self, symbol: str) -> tuple[object, bool]:
-        """Тикер символа и признак «создал я».
+    def get_ticker(self, symbol: str) -> object:
+        """Тикер символа. Нет в пуле - создать «новый» и положить.
 
-        Тикер есть - (тикер, False).
-        Тикера нет - создать, положить в пул, вернуть (тикер, True).
-        Проверка и создание идут одним куском: два одновременных запроса не
-        создадут два тикера. Кто получил True, тот и подписывает тикер."""
+        Проверка и создание идут одним куском: два одновременных запроса
+        одного символа получат один и тот же тикер. Создан тикер или найден,
+        снаружи не важно: подписка - забота самого тикера."""
         with self._lock:
             ticker = self._tickers.get(symbol)
-            if ticker is not None:
-                return ticker, False
-
-            ticker = self._create_ticker(symbol)
-            self._tickers[symbol] = ticker
-            return ticker, True
+            if ticker is None:
+                ticker = self._create_ticker(symbol)
+                self._tickers[symbol] = ticker
+            return ticker
 
     def remove(self, symbol: str, ticker: object) -> bool:
         """Убрать тикер, только если в пуле лежит именно этот тикер.
