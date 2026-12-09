@@ -105,6 +105,10 @@ def confirm_merge(scene, window, config_path, config):
         )
         print(f"Конфиг {config_path} успешно сохранен.")
 
+        return True
+
+    return False
+
 
 def merge_entries(entries):
     # Та же формула, что в StackMng.build_merged_level бота
@@ -211,12 +215,16 @@ def main():
             return
 
         zoom = new_zoom
-        old_scene = view.scene()
 
         # Сохраняем выделение уровней при перерисовке
         selected_prices = {
-            item.price for item in old_scene.selectedItems()
+            item.price for item in view.scene().selectedItems()
         }
+
+        show_scene(levels, selected_prices)
+
+    def show_scene(levels, selected_prices):
+        old_scene = view.scene()
 
         scene = build_scene(levels, zoom)
 
@@ -228,18 +236,31 @@ def main():
         view.setScene(scene)
         old_scene.deleteLater()
 
-    window = QWidget()
-    window.setWindowTitle(f"Stack Grid — {symbol}")
+    def redraw_after_merge():
+        nonlocal zoom
 
-    button = QPushButton("Merge")
-    button.clicked.connect(
-        lambda: confirm_merge(
+        # Уровни из обновлённого конфига, масштаб - прежний,
+        # но не больше, чем позволяет новый набор уровней
+        levels = get_levels(config)
+        max_zoom = get_max_zoom(candles, levels, chart_height)
+        zoom = min(zoom, max_zoom)
+
+        show_scene(levels, set())
+
+    def on_merge():
+        if confirm_merge(
             view.scene(),
             window,
             config_path,
             config,
-        )
-    )
+        ):
+            redraw_after_merge()
+
+    window = QWidget()
+    window.setWindowTitle(f"Stack Grid — {symbol}")
+
+    button = QPushButton("Merge")
+    button.clicked.connect(on_merge)
 
     layout = QVBoxLayout(window)
     layout.addWidget(button)
