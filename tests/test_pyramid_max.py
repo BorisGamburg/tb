@@ -664,8 +664,10 @@ def test_below_front_breakout_opens_and_moves_front(bot):
     bot.proxy.ha["60"] = breakout_up(102.0)
     res = bot.strategy.resolve()
     assert "EXT: OPENED BY BREAKOUT" in res.status
+    assert "tf -> 240" in res.status
     assert prices(bot) == [100.51, 102.61, 104.71]
     assert bot.data.pyramid_front_price == pytest.approx(102.61)
+    assert bot.data.tf_ladder.pyramid_tf == "240"
 
     # Следующая цель - новый фронт + шаг
     assert bot.strategy.extension_open.get_target_price() == pytest.approx(
@@ -694,3 +696,53 @@ def test_below_front_breakout_too_close_to_level(bot):
     assert "TOO CLOSE TO LEVEL 104.71" in res.status
     assert prices(bot) == [100.51, 104.71]
     assert bot.data.pyramid_front_price == pytest.approx(104.71)
+
+
+def test_below_front_next_breakout_needs_higher_tf(bot):
+    """После уровня по пробою ниже фронта лесенка сдвинута: пробой на
+    прежнем ТФ следующий уровень ниже фронта не открывает, на новом ТФ
+    пирамиды - открывает и снова сдвигает лесенку."""
+    start_stack(bot)                       # Base 100.51, пирамида на 15
+    add_level(bot, 110.0)
+    bot.data.pyramid_front_price = 110.0
+
+    bot.proxy.ha["15"] = breakout_up(105.5)
+    bot.proxy.set_price(106.0)
+    res = bot.strategy.resolve()
+    assert "EXT: OPENED BY BREAKOUT | tf -> 60" in res.status
+    assert prices(bot) == [100.51, 106.01, 110.0]
+    assert bot.data.tf_ladder.pyramid_tf == "60"
+
+    bot.proxy.ha["15"] = breakout_up(102.5)
+    bot.proxy.set_price(103.0)             # ниже фронта 106.01
+    res = bot.strategy.resolve()
+    assert "EXT: BELOW FRONT, NO BREAKOUT" in res.status
+    assert prices(bot) == [100.51, 106.01, 110.0]
+
+    bot.proxy.ha["60"] = breakout_up(102.5)
+    res = bot.strategy.resolve()
+    assert "EXT: OPENED BY BREAKOUT | tf -> 240" in res.status
+    assert prices(bot) == [100.51, 103.01, 106.01, 110.0]
+    assert bot.data.pyramid_front_price == pytest.approx(103.01)
+
+
+def test_below_front_on_last_step_does_not_open(bot):
+    """Пирамида на последней ступени: пробой ниже фронта уровень не
+    открывает, лесенка не меняется."""
+    reversed_pyramid(bot)
+    bot.data.tf_ladder.index = 3           # пирамида на 240, лесенка исчерпана
+    bot.proxy.ha["240"] = breakout_up(102.0)
+
+    bot.proxy.set_price(102.6)
+    res = bot.strategy.resolve()
+    assert "EXT: BELOW FRONT, LADDER EXHAUSTED" in res.status
+    assert prices(bot) == [100.51, 104.71]
+    assert bot.data.pyramid_front_price == pytest.approx(104.71)
+    assert bot.data.tf_ladder.index == 3
+
+
+def test_extension_above_front_keeps_ladder(bot):
+    """Расширение по фронт + шаг лесенку не сдвигает."""
+    start_stack(bot)
+    build(bot, 102.6, 104.7)
+    assert bot.data.tf_ladder.pyramid_tf == "15"

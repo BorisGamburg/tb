@@ -14,6 +14,10 @@ class MaxExtensionOpen:
     В обоих случаях до любого уровня стека не меньше шага (рядом со старым
     висящим уровнем расширение не ставится).
 
+    Уровень по пробою ниже фронта сдвигает лесенку tf_ladder на 1 (ТФ
+    пирамиды, а с ним ТФ закрытия и шаг, - следующая ступень). На последней
+    ступени пробой ниже фронта уровень не открывает.
+
     Фронт - цена последнего открытого уровня пирамиды. После открытия
     расширения любым путём фронт = его фактическая цена.
     """
@@ -87,7 +91,12 @@ class MaxExtensionOpen:
             return ResolveResult(False, "EXT: NO FRONT")
 
         if self.is_below_front(active_price):
-            # Ниже фронта: уровень только по пробою на ТФ пирамиды
+            # Ниже фронта: уровень только по пробою на ТФ пирамиды и только
+            # если есть куда сдвинуть лесенку
+            if self.market.is_last_stack_tf():
+                return ResolveResult(
+                    False, "EXT: BELOW FRONT, LADDER EXHAUSTED"
+                )
             tf = self.market.get_stack_tf()
             signal = self.breakout_signal.is_entry(
                 tf=tf, side=data.side, price=active_price,
@@ -96,9 +105,11 @@ class MaxExtensionOpen:
                 return ResolveResult(False, "EXT: BELOW FRONT, NO BREAKOUT")
             path = f"BREAKOUT tf={tf} ha_level={signal.details.level}"
             opened = "EXT: OPENED BY BREAKOUT"
+            below_front = True
         elif self.is_target_reached(active_price):
             path = "STEP FROM FRONT"
             opened = "EXT: OPENED"
+            below_front = False
         else:
             return ResolveResult(False, f"EXT AT: {target:.6f}")
 
@@ -134,6 +145,12 @@ class MaxExtensionOpen:
         # Новый фронт пирамиды - фактическая цена исполнения
         data.pyramid_front_price = exec_result.price
         self.state_store.save()
+
+        # Уровень по пробою ниже фронта -> лесенка + 1: следующий пробой
+        # ниже фронта, закрытие и шаг - на старшем ТФ
+        if below_front:
+            self.market.advance_ladder("EXTENSION BELOW FRONT")
+            opened += f" | tf -> {self.market.get_stack_tf()}"
 
         return ResolveResult(
             True,
