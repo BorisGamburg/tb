@@ -1,17 +1,21 @@
 from action_processor.action import Action, ActionCommand
 from action_resolver.resolve_result import ResolveResult
+from action_resolver.pyramid_2_strategy.pyr_ha_breakout_signal import (
+    HAReversalSignal,
+)
 
 
 class MaxExtensionOpen:
-    """Расширение пирамиды (лонг, шорт зеркально) только по цене:
-    - ask >= фронт пирамиды + шаг (шаг = step_atr_mult * ATR(ТФ пирамиды));
-    - до любого уровня стека не меньше шага (рядом со старым висящим
-      уровнем расширение не ставится, но цель от фронта остаётся, и
-      расширение откроется, когда цена отойдёт от старого уровня на шаг).
+    """Расширение пирамиды (лонг, шорт зеркально), два пути:
+    - ask не ниже фронта: ask >= фронт + шаг
+      (шаг = step_atr_mult * ATR(ТФ пирамиды));
+    - ask ниже фронта: пробой HA по направлению позиции на ТФ пирамиды
+      (HAReversalSignal из pyramid_2, без Боллинджера).
+    В обоих случаях до любого уровня стека не меньше шага (рядом со старым
+    висящим уровнем расширение не ставится).
 
-    Фронт - цена последнего открытого уровня пирамиды. Старые висящие
-    уровни на цель не влияют, а при движении цены против позиции разрыв
-    между уровнями не заполняется.
+    Фронт - цена последнего открытого уровня пирамиды. После открытия
+    расширения любым путём фронт = его фактическая цена.
     """
 
     def __init__(self, state_store, app_ctx, action_service, market, get_qty):
@@ -20,6 +24,10 @@ class MaxExtensionOpen:
         self.action_service = action_service
         self.market = market
         self.get_qty = get_qty
+        self.breakout_signal = HAReversalSignal(
+            proxy_driver=app_ctx.proxy_driver,
+            symbol=state_store.data.symbol,
+        )
 
     def get_target_price(self) -> float | None:
         """Цена следующего расширения от фронта. None - фронта нет."""
@@ -52,6 +60,15 @@ class MaxExtensionOpen:
             return active_price >= target
         return active_price <= target
 
+    def is_below_front(self, active_price: float) -> bool:
+        """Цена за фронтом против позиции (лонг: ниже фронта)."""
+        front = self.market.get_front_price()
+        if front is None:
+            return False
+        if self.state_store.data.side == "Buy":
+            return active_price < front
+        return active_price > front
+
     def _find_too_close(self, price: float):
         """Уровень стека ближе шага к price или None."""
         step = self.market.get_step()
@@ -69,7 +86,20 @@ class MaxExtensionOpen:
         if target is None:
             return ResolveResult(False, "EXT: NO FRONT")
 
-        if not self.is_target_reached(active_price):
+        if self.is_below_front(active_price):
+            # Ниже фронта: уровень только по пробою на ТФ пирамиды
+            tf = self.market.get_stack_tf()
+            signal = self.breakout_signal.is_entry(
+                tf=tf, side=data.side, price=active_price,
+            )
+            if not signal.ok:
+                return ResolveResult(False, "EXT: BELOW FRONT, NO BREAKOUT")
+            path = f"BREAKOUT tf={tf} ha_level={signal.details.level}"
+            opened = "EXT: OPENED BY BREAKOUT"
+        elif self.is_target_reached(active_price):
+            path = "STEP FROM FRONT"
+            opened = "EXT: OPENED"
+        else:
             return ResolveResult(False, f"EXT AT: {target:.6f}")
 
         # Дистанция до всех уровней стека
@@ -84,7 +114,7 @@ class MaxExtensionOpen:
             return ResolveResult(False, "EXT: SKIPPED (QTY = 0)")
 
         self.app_ctx.logger.info(
-            f"[EXTENSION] price={active_price} | target={target} "
+            f"[EXTENSION] {path} | price={active_price} | target={target} "
             f"| front={self.market.get_front_price()} "
             f"| step={self.market.get_step()} | qty={qty}"
         )
@@ -107,5 +137,5 @@ class MaxExtensionOpen:
 
         return ResolveResult(
             True,
-            f"EXT: OPENED | price={exec_result.price} | qty={exec_result.qty}",
+            f"{opened} | price={exec_result.price} | qty={exec_result.qty}",
         )

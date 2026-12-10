@@ -347,14 +347,17 @@ def test_take_profit_keeps_base_and_front(bot):
     assert prices(bot) == [100.51, 106.81]
 
 
-def test_after_take_profit_gap_is_not_filled(bot):
-    """После TP цена откатывается внутрь разрыва Base-фронт: уровни там не
-    ставятся (цель только за фронтом)."""
+def test_below_front_without_breakout_nothing_opens(bot):
+    """После TP цена откатывается ниже фронта: без пробоя на ТФ пирамиды
+    уровни там не ставятся."""
     start_stack(bot)
     build(bot, 102.6, 104.7, 106.8)        # TP, Base 100.51, фронт 104.71
     assert prices(bot) == [100.51]
 
-    build(bot, 105.0, 103.5, 102.6)
+    build(bot, 105.0, 103.5)
+    bot.proxy.set_price(102.6)
+    res = bot.strategy.resolve()
+    assert "EXT: BELOW FRONT, NO BREAKOUT" in res.status
     assert prices(bot) == [100.51]
 
 
@@ -620,3 +623,74 @@ def test_empty_base_on_last_step_no_message(bot):
     assert prices(bot) == [100.51]
     assert bot.data.tf_ladder.exhausted
     assert bot.telegram == []
+
+
+# ---------------------------------------------------------------- Ниже фронта
+
+
+def breakout_up(level):
+    """Пробой HA вверх (по лонгу) с уровнем prev1 HA_high = level."""
+    return {
+        "prev2": ha("red", level - 3.0, level + 1.0),
+        "prev1": ha("red", level - 3.5, level),
+        "curr": ha("green", level - 1.0, level + 0.5),
+    }
+
+
+def reversed_pyramid(bot):
+    """Пирамида 100.51, 102.61, 104.71; разворот закрыл 102.61, лесенка
+    сдвинулась: пирамида на 60, фронт 104.71."""
+    start_stack(bot)
+    build(bot, 102.6, 104.7)
+    bot.proxy.set_price(104.8)
+    bot.proxy.ha["15"] = reversal_down(105.0)
+    bot.strategy.resolve()
+    bot.proxy.ha["15"] = NO_SIGNAL
+    assert prices(bot) == [100.51, 104.71]
+    assert bot.data.tf_ladder.pyramid_tf == "60"
+    assert bot.data.pyramid_front_price == pytest.approx(104.71)
+
+
+def test_below_front_breakout_opens_and_moves_front(bot):
+    """Ниже фронта пробой вверх на ТФ пирамиды и шаг до всех уровней -
+    уровень открывается, фронт опускается на него, дальше пирамида
+    строится от нового фронта."""
+    reversed_pyramid(bot)
+
+    bot.proxy.set_price(102.6)             # ask 102.61: шаг до 100.51 и 104.71
+    res = bot.strategy.resolve()
+    assert "EXT: BELOW FRONT, NO BREAKOUT" in res.status
+
+    bot.proxy.ha["60"] = breakout_up(102.0)
+    res = bot.strategy.resolve()
+    assert "EXT: OPENED BY BREAKOUT" in res.status
+    assert prices(bot) == [100.51, 102.61, 104.71]
+    assert bot.data.pyramid_front_price == pytest.approx(102.61)
+
+    # Следующая цель - новый фронт + шаг
+    assert bot.strategy.extension_open.get_target_price() == pytest.approx(
+        104.61
+    )
+
+
+def test_below_front_breakout_on_old_tf_ignored(bot):
+    """Пробой на старом ТФ (15) не считается: пирамида уже на 60."""
+    reversed_pyramid(bot)
+    bot.proxy.ha["15"] = breakout_up(102.0)
+
+    bot.proxy.set_price(102.6)
+    res = bot.strategy.resolve()
+    assert "EXT: BELOW FRONT, NO BREAKOUT" in res.status
+    assert prices(bot) == [100.51, 104.71]
+
+
+def test_below_front_breakout_too_close_to_level(bot):
+    """Пробой ниже фронта, но до уровня меньше шага - не открывается."""
+    reversed_pyramid(bot)
+    bot.proxy.ha["60"] = breakout_up(103.0)
+
+    bot.proxy.set_price(103.5)             # до 104.71 меньше шага 2.0
+    res = bot.strategy.resolve()
+    assert "TOO CLOSE TO LEVEL 104.71" in res.status
+    assert prices(bot) == [100.51, 104.71]
+    assert bot.data.pyramid_front_price == pytest.approx(104.71)
