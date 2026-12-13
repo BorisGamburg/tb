@@ -45,3 +45,9 @@ class BotRoster:
             }
             for config in configs
         ]
+
+    # Сколько процессов у бота. None - такого символа или бота нет
+    def processes(self, symbol: str, bot: str) -> int | None:
+        if not self.shelf.has_bot(symbol, bot):
+            return None
+        return self.scout.count_by_config()[f"{symbol}/{bot}.yaml"]

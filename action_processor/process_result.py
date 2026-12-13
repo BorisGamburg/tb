@@ -14,3 +14,5 @@ class ProcessResult:
     price: float
     qty: float
     fee: float
+    # Ответ отправителю внешней команды. None - ответ {"ok": executed}
+    reply: dict | None = None

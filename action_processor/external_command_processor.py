@@ -1,5 +1,6 @@
 from action_processor.action import Action, ActionCommand
 from action_processor.action_service import ActionService
+from action_processor.level_welder import LevelWelder
 from action_processor.process_result import ProcessResult
 
 
@@ -10,11 +11,13 @@ class ExternalCommandProcessor:
         symbol: str,
         side: str,
         action_service: ActionService,
+        level_welder: LevelWelder,
         logger,
     ):
         self.symbol = symbol
         self.side = side
         self.action_service = action_service
+        self.level_welder = level_welder
         self.logger = logger
 
     def process(
@@ -46,9 +49,21 @@ class ExternalCommandProcessor:
             process_result.executed = exec_result.executed
 
             return process_result
-        
+
+        if command == "MERGE_LEVELS":
+            reply = self.level_welder.weld(
+                process_result.external_command.get("entries")
+            )
+            process_result.executed = reply["ok"]
+            process_result.reply = reply
+            return process_result
+
         self.logger.error(
             f"Неизвестная внешняя команда: {command}"
         )
 
+        process_result.reply = {
+            "ok": False,
+            "error": f"неизвестная команда: {command}",
+        }
         return process_result

@@ -1,3 +1,5 @@
+import json
+import socket
 import threading
 from typing import Any
 from action_processor.state.state import State 
@@ -10,6 +12,7 @@ from action_processor.notifier import Notifier
 from action_resolver.strategy_factory import StrategyFactory
 from action_processor.action_service import ActionService
 from action_processor.external_command_processor import ExternalCommandProcessor
+from action_processor.level_welder import LevelWelder
 from action_processor.process_result import ProcessResult
 from action_resolver.resolve_result import ResolveResult
 
@@ -50,6 +53,10 @@ class ActionProcessor:
             symbol=self.state_store.data.symbol,
             side=self.state_store.data.side,
             action_service=self.action_service,
+            level_welder=LevelWelder(
+                state_store=self.state_store,
+                logger=self.logger,
+            ),
             logger=self.logger,
         )   
 
@@ -65,22 +72,60 @@ class ActionProcessor:
         self.app_ctx.notifier = self.notifier
 
 
-    def _get_external_command(self):
-        if self.zmq_socket.poll(0):
-            return self.zmq_socket.recv_json()
+    def _get_external_command(self) -> dict | None:
+        if not self.zmq_socket.poll(0):
+            return None
 
-        return None
+        raw = self.zmq_socket.recv()
+        try:
+            command = json.loads(raw)
+        except ValueError:
+            command = None
 
-    def _get_external_endpoint(self):
-        symbol = self.state_store.data.symbol
-        strategy = self.state_store.data.strategy
+        # Кривое сообщение не должно ронять бота: отвечаем отказом и работаем дальше
+        if not isinstance(command, dict):
+            self.logger.warning(f"Внешняя команда не JSON-объект: {raw[:200]!r}")
+            self._send_external_reply(
+                {"ok": False, "error": "команда должна быть JSON-объектом"}
+            )
+            return None
 
-        return f"ipc:///tmp/{symbol}_{strategy}.sock"
+        return command
+
+    def _send_external_reply(self, reply: dict) -> None:
+        # REP-сокет обязан ответить на каждую команду: иначе отправитель ждет
+        # до таймаута, а сокет не примет следующую команду
+        self.zmq_socket.send_json(reply)
+
+    def _get_external_socket_path(self) -> str:
+        # Имя конфига уникально, поэтому у каждого бота свой адрес
+        return f"/tmp/{self.config_file_path.stem}.sock"
 
     def _initialize_external_server(self):
+        socket_path = self._get_external_socket_path()
+
+        # ZMQ молча забирает занятый адрес себе - тогда команды другому боту
+        # пришли бы сюда. Если адрес слушает живой процесс - не стартуем.
+        if self._is_socket_listened(socket_path):
+            msg = f"Адрес внешних команд {socket_path} занят другим процессом"
+            self.logger.error(msg)
+            raise RuntimeError(msg)
+
         self.zmq_context = zmq.Context()
         self.zmq_socket = self.zmq_context.socket(zmq.REP)
-        self.zmq_socket.bind(self._get_external_endpoint())
+        self.zmq_socket.bind(f"ipc://{socket_path}")
+
+    @staticmethod
+    def _is_socket_listened(socket_path: str) -> bool:
+        # Файл, оставшийся от упавшего процесса, соединение не принимает
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.connect(socket_path)
+            return True
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+        finally:
+            probe.close()
 
     def stop(self) -> None:
         self.logger.info("Остановка TradeOverBot...")
@@ -167,7 +212,7 @@ class ActionProcessor:
     ) -> tuple[dict | None, ResolveResult]:
         external_command = self._get_external_command()
 
-        if not external_command:
+        if external_command is None:
             return (
                 None,
                 ResolveResult(
@@ -176,18 +221,24 @@ class ActionProcessor:
                 ),
             )
 
-        process_result = self.external_command_processor.process(
-            ProcessResult(
-                external_command=external_command,
-                action_command=None,
-                status="",
-                executed=False,
-                signal=False,
-                price=0.0,
-                qty=0.0,
-                fee=0.0,
+        # Ответ отправляем всегда, даже если обработка упала
+        reply = {"ok": False, "error": "внутренняя ошибка бота"}
+        try:
+            process_result = self.external_command_processor.process(
+                ProcessResult(
+                    external_command=external_command,
+                    action_command=None,
+                    status="",
+                    executed=False,
+                    signal=False,
+                    price=0.0,
+                    qty=0.0,
+                    fee=0.0,
+                )
             )
-        )
+            reply = process_result.reply or {"ok": process_result.executed}
+        finally:
+            self._send_external_reply(reply)
 
         result = ResolveResult(
             executed=process_result.executed,
