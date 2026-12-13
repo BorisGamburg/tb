@@ -18,14 +18,31 @@ class ProcessScout:
     def count_by_config(self) -> Counter[str]:
         counts: Counter[str] = Counter()
 
-        for argv in self._all_argv():
+        for _, argv in self._all_processes():
             config = self._bot_config(argv)
             if config is not None:
                 counts[config] += 1
 
         return counts
 
-    def _all_argv(self) -> list[list[str]]:
+    # Номера процессов бота с этим --config ("ARIAUSDT/aria_hedge_3.yaml")
+    def pids(self, config: str) -> list[int]:
+        return [
+            pid
+            for pid, argv in self._all_processes()
+            if self._bot_config(argv) == config
+        ]
+
+    # Процесс еще есть. Зомби (завершился, но родитель не забрал код) - уже нет
+    def is_alive(self, pid: int) -> bool:
+        try:
+            stat = (self.proc_dir / str(pid) / "stat").read_text()
+        except OSError:
+            return False
+        # Формат: "pid (имя) S ...", имя может содержать пробелы и скобки
+        return stat[stat.rfind(")") + 2:][:1] != "Z"
+
+    def _all_processes(self) -> list[tuple[int, list[str]]]:
         result = []
 
         for entry in self.proc_dir.iterdir():
@@ -40,7 +57,7 @@ class ProcessScout:
 
             argv = [part.decode(errors="replace") for part in raw.split(b"\0") if part]
             if argv:
-                result.append(argv)
+                result.append((int(entry.name), argv))
 
         return result
 

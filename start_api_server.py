@@ -1,4 +1,6 @@
 import argparse
+import logging
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -8,8 +10,10 @@ from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.config_shelf import ConfigShelf
 from api_server.courier import Courier
+from api_server.dispatcher import Dispatcher
 from api_server.librarian import Librarian
 from api_server.process_scout import ProcessScout
+from api_server.scribe import Scribe
 from api_server.spectator import Spectator
 
 
@@ -21,15 +25,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config-dir", type=Path, default=data_dir / "config")
     parser.add_argument("--log-dir", type=Path, default=data_dir / "log")
     parser.add_argument("--status-dir", type=Path, default=data_dir / "status")
+    parser.add_argument("--backup-dir", type=Path, default=data_dir / "config_backup")
     return parser.parse_args()
+
+
+# Журнал действий api_server: кто когда запускал, останавливал, правил конфиг
+def init_action_logger(log_dir: Path) -> logging.Logger:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_dir / "api_server.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
+    logger = logging.getLogger("api_server.actions")
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    logger.addHandler(logging.StreamHandler())
+    return logger
 
 
 if __name__ == "__main__":
     args = parse_args()
+    action_logger = init_action_logger(args.log_dir)
 
+    scout = ProcessScout()
     roster = BotRoster(
         shelf=ConfigShelf(config_dir=args.config_dir),
-        scout=ProcessScout(),
+        scout=scout,
     )
 
     chronicler = Chronicler(log_dir=args.log_dir)
@@ -37,5 +56,15 @@ if __name__ == "__main__":
     courier = Courier()
     spectator = Spectator(status_dir=args.status_dir)
 
+    # Ботов запускаем тем же Python (venv), что и api_server, из каталога prog
+    dispatcher = Dispatcher(
+        scout=scout,
+        prog_dir=Path(__file__).resolve().parent,
+        python=sys.executable,
+        log_dir=args.log_dir,
+        logger=action_logger,
+    )
+    scribe = Scribe(config_dir=args.config_dir, backup_dir=args.backup_dir, logger=action_logger)
+
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe), host="127.0.0.1", port=args.port)

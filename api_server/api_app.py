@@ -5,7 +5,9 @@ from fastapi.responses import JSONResponse
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.courier import Courier
+from api_server.dispatcher import Dispatcher
 from api_server.librarian import Librarian
+from api_server.scribe import Scribe
 from api_server.spectator import Spectator
 
 DEFAULT_LOG_LINES = 500
@@ -25,6 +27,11 @@ class MergeRequest(BaseModel):
     entries: list[StackLevel]
 
 
+class ConfigEdit(BaseModel):
+    original_text: str  # текст, с которого начиналась правка
+    text: str  # новый текст
+
+
 def refuse(status_code: int, error: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"error": error})
 
@@ -39,10 +46,13 @@ def create_app(
     librarian: Librarian,
     courier: Courier,
     spectator: Spectator,
+    dispatcher: Dispatcher,
+    scribe: Scribe,
 ) -> FastAPI:
     """
-    Узкое API для клиента tb_client: чтение данных ботов и одна команда
-    боту - объединить уровни стека (выполняет сам бот).
+    Узкое API для клиента tb_client: чтение данных ботов, команда боту
+    объединить уровни стека (выполняет сам бот), запуск и остановка ботов,
+    правка конфига остановленного бота.
     """
 
     app = FastAPI(title="tb api_server")
@@ -128,5 +138,34 @@ def create_app(
 
         # Ответ бота как есть: {"ok": true, "merged": {...}} или {"ok": false, "error": "..."}
         return reply
+
+    @app.post("/symbols/{symbol}/bots/{bot}/start")
+    def start_bot(symbol: str, bot: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+        # Ответ {"ok": true, "pid": N} или {"ok": false, "error": ...}
+        return dispatcher.start(symbol, bot)
+
+    @app.post("/symbols/{symbol}/bots/{bot}/stop")
+    def stop_bot(symbol: str, bot: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+        return dispatcher.stop(symbol, bot)
+
+    @app.put("/symbols/{symbol}/bots/{bot}/config")
+    def save_bot_config(symbol: str, bot: str, edit: ConfigEdit):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+        # Работающий бот перезаписал бы правку своим состоянием из памяти
+        return dispatcher.while_stopped(
+            symbol, bot,
+            lambda: scribe.write(symbol, bot, edit.original_text, edit.text),
+        )
 
     return app
