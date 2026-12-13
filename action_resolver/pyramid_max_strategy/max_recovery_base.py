@@ -5,7 +5,8 @@
 step_atr_mult * ATR(ТФ новой Base), а не процент.
 
 Порядок проверок: сигнал -> новая Base -> дистанция -> qty. Затем:
-- лесенка не исчерпана: открыть Base, лесенка + 1; если Base открыта на
+- лесенка не исчерпана: открыть Base (размер base_qty_pct ступени),
+  лесенка + 1; если Base открыта на
   последней ступени - предупреждение в лог и Telegram;
 - лесенка исчерпана: Base не открывается, ladder_exhausted = True,
   сообщение в Telegram, стратегия останавливает бота.
@@ -45,7 +46,7 @@ class MaxRecoveryBase:
 
         # Дистанция до каждого уровня стека
         step = self.get_step()
-        close_level = self._find_too_close(active_price, step)
+        close_level = self.market.find_too_close(active_price, step)
         if close_level is not None:
             return ResolveResult(
                 False,
@@ -65,7 +66,7 @@ class MaxRecoveryBase:
         result = self.base_opener.open(qty, "NEW BASE")
 
         if result.executed:
-            self.market.advance_ladder("NEW BASE (RECOVERY)")
+            self.market.advance_base_ladder("NEW BASE (RECOVERY)")
             if on_last_step:
                 self._notify_last_step()
 
@@ -76,7 +77,7 @@ class MaxRecoveryBase:
         msg = (
             f"{data.symbol} | {data.side} | Base "
             f"{data.pyramid_front_price} открыта в RECOVERY на последней "
-            f"ступени лесенки ({data.tf_ladder.pyramid_tf}). Следующий "
+            f"ступени лесенки Base ({data.tf_ladder.last_tf}). Следующий "
             f"сигнал новой Base в RECOVERY остановит бота."
         )
         self.app_ctx.logger.warning(f"[LADDER] {msg}")
@@ -93,12 +94,6 @@ class MaxRecoveryBase:
         self.app_ctx.telegram.send_telegram_message(msg)
         self.ladder_exhausted = True
         return ResolveResult(False, "BASE: LADDER EXHAUSTED -> STOP")
-
-    def _find_too_close(self, price: float, step: float):
-        for level in self.state_store.data.stack.entries:
-            if abs(level.price - price) < step:
-                return level
-        return None
 
     def _is_new_base_level(self, price: float) -> bool:
         """Buy: ниже всех уровней стека. Sell: выше всех уровней стека."""

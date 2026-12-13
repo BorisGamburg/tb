@@ -4,16 +4,18 @@
 Режимы: EMPTY (стек пуст), PROFIT (есть уровни в плюсе), RECOVERY (в плюсе
 ни одного уровня).
 
-Лесенка tf_ladder с одним указателем: новая Base ищется на ступени index,
-пирамида работает на ступени index - 1. Base и промежуточный разворот
-сдвигают index на 1.
+Две лесенки:
+- tf_ladder (тормоз): новая Base на ступени index размером base_qty_pct
+  ступени, затем index + 1; index только растёт;
+- extension_ladder (термостат): ТФ якоря, разворота на закрытие и ATR
+  шага; удача стеночки -> ступень вниз, неудача -> вверх.
 
-Пирамида строится от фронта (последнего открытого уровня); ниже фронта
-расширение открывается по пробою HA на ТФ пирамиды. TP (по числу
-уровней в плюсе) и разворот на промежуточной ступени закрывают уровни в
-плюсе, кроме самого прибыльного (Base). Разворот на последней ступени -
-финальная свёртка (прибыльные + покрываемые ими убыточные) и остановка.
-Сигнал новой Base в RECOVERY при исчерпанной лесенке - тоже остановка.
+PROFIT: разворот вниз на ТФ расширений закрывает уровни в плюсе кроме Base
+и выносит вердикт якорю -> финальная свёртка (лесенка Base исчерпана и
+разворот вниз на её последней ступени) -> якорь (разворот вверх на ТФ
+расширений) -> расширение (фронт + шаг).
+RECOVERY: только новая Base ниже всех уровней. Сигнал новой Base при
+исчерпанной лесенке - остановка.
 """
 from action_resolver.base_strategy import BaseStrategy
 from action_processor.action_service import ActionService
@@ -35,10 +37,12 @@ from action_resolver.pyramid_max_strategy.max_extension_open import (
     MaxExtensionOpen,
 )
 from action_resolver.pyramid_max_strategy.max_exits import (
+    MaxExtensionReversal,
+    MaxFinalExit,
     MaxProfitCloser,
-    MaxReversal,
-    MaxTakeProfit,
 )
+from action_resolver.pyramid_max_strategy.max_anchor import MaxAnchorOpen
+from action_resolver.pyramid_max_strategy.max_market import find_level
 from action_resolver.pyramid_max_strategy.max_modes import (
     MaxEmptyMode,
     MaxProfitMode,
@@ -70,12 +74,6 @@ class PyramidMaxStrategy(BaseStrategy):
             trading_info=trading_info,
             logger=app_ctx.logger,
         )
-        self.qty_calculator = PyrQtyCalculator(
-            proxy_driver=app_ctx.proxy_driver,
-            symbol=data.symbol,
-            qty_pct=float(data.open_qty_pct),
-            trading_info=trading_info,
-        )
         self.market = MaxMarket(state_store, app_ctx)
 
         self._check_startup_state()
@@ -99,7 +97,7 @@ class PyramidMaxStrategy(BaseStrategy):
             app_ctx=app_ctx,
             market=self.market,
             base_opener=self.base_opener,
-            get_qty=self.get_qty,
+            get_qty=self.get_base_qty,
         )
 
         self.closer = MaxProfitCloser(
@@ -110,18 +108,24 @@ class PyramidMaxStrategy(BaseStrategy):
             app_ctx=app_ctx,
             action_service=self.action_service,
             market=self.market,
-            get_qty=self.get_qty,
+            get_qty=self.get_extension_qty,
         )
-        self.take_profit = MaxTakeProfit(
-            state_store, app_ctx, self.extension_open, self.closer
+        self.anchor_open = MaxAnchorOpen(
+            state_store=state_store,
+            app_ctx=app_ctx,
+            action_service=self.action_service,
+            market=self.market,
+            extension_open=self.extension_open,
+            get_qty=self.get_extension_qty,
         )
         self.profit_mode = MaxProfitMode(
             state_store=state_store,
             app_ctx=app_ctx,
-            take_profit=self.take_profit,
-            reversal=MaxReversal(
+            ext_reversal=MaxExtensionReversal(
                 state_store, app_ctx, self.market, self.closer
             ),
+            final_exit=MaxFinalExit(state_store, app_ctx, self.closer),
+            anchor_open=self.anchor_open,
             extension_open=self.extension_open,
         )
 
@@ -131,31 +135,46 @@ class PyramidMaxStrategy(BaseStrategy):
             state_store=state_store,
             app_ctx=app_ctx,
             market=self.market,
-            get_qty=self.get_qty,
+            get_qty=self.get_base_qty,
             base_opener=self.base_opener,
         )
 
         self._log_parameters()
 
     def _check_startup_state(self) -> None:
-        """Противоречивое состояние лесенки - ошибка при старте."""
+        """Противоречивое состояние - ошибка при старте."""
         data = self.state_store.data
         ladder = data.tf_ladder
-        if data.stack.entries and ladder.index == 0:
-            raise ValueError(
-                "tf_ladder.index = 0 при непустом стеке: ТФ пирамиды "
-                "(ступень index - 1) не определён. Укажите index = ступень "
-                "пирамиды + 1."
-            )
         if not data.stack.entries and ladder.exhausted:
             raise ValueError(
                 f"tf_ladder.index = {ladder.index} (за концом лесенки) при "
                 f"пустом стеке: Base искать негде."
             )
+        if (
+            data.anchor_price is not None
+            and find_level(data.stack.entries, data.anchor_price) is None
+        ):
+            raise ValueError(
+                f"anchor_price = {data.anchor_price}: такого уровня в стеке "
+                f"нет. Исправьте якорь или поставьте null."
+            )
 
-    def get_qty(self) -> float:
-        _, qty = self.qty_calculator.calculate()
+    def _calc_qty(self, qty_pct: float) -> float:
+        _, qty = PyrQtyCalculator(
+            proxy_driver=self.app_ctx.proxy_driver,
+            symbol=self.state_store.data.symbol,
+            qty_pct=float(qty_pct),
+            trading_info=self.trading_info,
+        ).calculate()
         return qty
+
+    def get_base_qty(self) -> float:
+        """Размер новой Base: base_qty_pct ступени tf_ladder.index."""
+        return self._calc_qty(self.state_store.data.tf_ladder.base_qty_pct)
+
+    def get_extension_qty(self) -> float:
+        """Размер якоря и расширения: extension_qty_pct."""
+        return self._calc_qty(self.state_store.data.extension_qty_pct)
 
     # ------------------------------------------------------------------
 
@@ -182,7 +201,7 @@ class PyramidMaxStrategy(BaseStrategy):
         else:
             result = self.recovery_base.process()
 
-        # Финальная свёртка по развороту на последней ступени -> стоп
+        # Финальная свёртка по развороту на последней ступени Base -> стоп
         if self.closer.pyramid_finished:
             self.app_ctx.logger.info(
                 f"[PYRAMID DONE] {result.status} | бот останавливается"
@@ -250,13 +269,22 @@ class PyramidMaxStrategy(BaseStrategy):
         else:
             status += "MODE: 🔴 RECOVERY | "
 
-        # ТФ закрытия (пирамиды) и ТФ поиска новой Base - всегда
-        close = f"TF={ladder.pyramid_tf}" if ladder.pyramid_tf else "-"
+        # ТФ расширений, якорь и поиск новой Base - всегда
+        anchor = (
+            f"{data.anchor_price:.6f}" if data.anchor_price is not None
+            else "-"
+        )
         if ladder.exhausted:
-            new_base = "EXHAUSTED"
+            new_base = f"EXHAUSTED (final TF={ladder.last_tf})"
         else:
-            new_base = f"TF={ladder.tf} BB={ladder.bb:g}"
-        status += f"CLOSE: {close} | NEW BASE: {new_base} | "
+            new_base = (
+                f"TF={ladder.tf} BB={ladder.bb:g} "
+                f"QTY={ladder.base_qty_pct:g}%"
+            )
+        status += (
+            f"EXT TF: {data.extension_ladder.tf} | ANCHOR: {anchor} | "
+            f"NEW BASE: {new_base} | "
+        )
 
         if mode == EMPTY_MODE:
             return (status + mode_status).rstrip(" |")
@@ -269,32 +297,32 @@ class PyramidMaxStrategy(BaseStrategy):
             target = self.extension_open.get_target_price()
             if target is not None:
                 status += f"NEXT: {target:.6f} | "
-            in_tp = len(
-                self.closer.get_levels_except_best(current_price)
-            )
-            status += f"TP: {in_tp}/{data.take_profit_levels} | "
 
         return (status + mode_status).rstrip(" |")
 
     def _log_parameters(self) -> None:
         data = self.state_store.data
         ladder = data.tf_ladder
-        steps = ", ".join(
-            f"{step.tf}(bb={step.bb:g})" for step in ladder.steps
+        base_steps = ", ".join(
+            f"{step.tf}(bb={step.bb:g}, qty={step.base_qty_pct:g}%)"
+            for step in ladder.steps
         )
+        ext = data.extension_ladder
+        ext_steps = ", ".join(step.tf for step in ext.steps)
         base_tf = "исчерпана" if ladder.exhausted else ladder.tf
         self.app_ctx.logger.info(
             f"ЗАГРУЖЕННЫЕ ПАРАМЕТРЫ\n"
             f"Symbol: {data.symbol}\n"
             f"Side: {data.side}\n"
             f"Strategy: {data.strategy}\n"
-            f"TF ladder: {steps} | index: {ladder.index}\n"
-            f"Пирамида TF: {ladder.pyramid_tf} | новая Base TF: {base_tf}\n"
-            f"Open qty: {data.open_qty_pct}% of balance\n"
-            f"Step: {data.step_atr_mult} ATR (расширения: ТФ пирамиды, "
-            f"новая Base: её ТФ)\n"
-            f"TP: {data.take_profit_levels} уровней в плюсе кроме Base\n"
+            f"Base ladder: {base_steps} | index: {ladder.index} "
+            f"(новая Base: {base_tf})\n"
+            f"Extension ladder: {ext_steps} | index: {ext.index} "
+            f"(ТФ расширений: {ext.tf})\n"
+            f"Extension qty: {data.extension_qty_pct}% of balance\n"
+            f"Step: {data.step_atr_mult} ATR (якорь и расширения: ТФ "
+            f"расширений, новая Base: её ТФ)\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
-            f"Front: {data.pyramid_front_price}\n"
+            f"Front: {data.pyramid_front_price} | Anchor: {data.anchor_price}\n"
             f"Sleep interval: {data.sleep_interval}\n"
         )

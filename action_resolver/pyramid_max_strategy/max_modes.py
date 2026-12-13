@@ -32,29 +32,32 @@ class MaxEmptyMode:
 
         result = self.base_opener.open(qty, "BASE (EMPTY STACK)")
 
-        # Открыта Base -> пирамида на её ступени, новая Base - следующая
+        # Открыта Base -> новая Base ищется на следующей ступени
         if result.executed:
-            self.market.advance_ladder("BASE (EMPTY STACK)")
+            self.market.advance_base_ladder("BASE (EMPTY STACK)")
 
         return result
 
 
 class MaxProfitMode:
-    """Есть уровни в плюсе. Порядок за один шаг: разворот -> TP ->
-    расширение. Одно действие за шаг."""
+    """Есть уровни в плюсе. Порядок за один шаг: разворот вниз на ТФ
+    расширений (вердикт) -> финальная свёртка -> якорь -> расширение.
+    Одно действие за шаг."""
 
     def __init__(
         self,
         state_store,
         app_ctx,
-        take_profit,
-        reversal,
+        ext_reversal,
+        final_exit,
+        anchor_open,
         extension_open,
     ):
         self.state_store = state_store
         self.app_ctx = app_ctx
-        self.take_profit = take_profit
-        self.reversal = reversal
+        self.ext_reversal = ext_reversal
+        self.final_exit = final_exit
+        self.anchor_open = anchor_open
         self.extension_open = extension_open
 
     def resolve(self) -> ResolveResult:
@@ -66,11 +69,12 @@ class MaxProfitMode:
             )
         )
 
-        result = self.reversal.process(close_price)
-        if result is not None:
-            return result
+        for step in (self.ext_reversal, self.final_exit):
+            result = step.process(close_price)
+            if result is not None:
+                return result
 
-        result = self.take_profit.process(close_price)
+        result = self.anchor_open.process()
         if result is not None:
             return result
 

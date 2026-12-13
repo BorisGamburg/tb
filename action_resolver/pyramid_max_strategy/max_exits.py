@@ -1,14 +1,14 @@
-"""Выходы pyramid_max: Take Profit, разворот и финальная свёртка.
+"""Выходы pyramid_max: разворот на ТФ расширений (вердикт стеночки) и
+финальная свёртка.
 
-- TP и разворот на промежуточной ступени закрывают все уровни в плюсе,
-  кроме самого прибыльного (Base). Base остаётся, пирамида строится
-  дальше.
-- Разворот на промежуточной ступени сдвигает лесенку tf_ladder: ТФ
-  пирамиды (ступень index - 1) переходит на следующую ступень.
-- Разворот на последней ступени заканчивает пирамиду: один ордер на все
-  уровни в плюсе и на столько убыточных, сколько они покрывают (итог >= 0,
-  убыточные от самых убыточных, допускается частичное закрытие). После
-  этого бот останавливается.
+- Разворот вниз на ТФ расширений закрывает все уровни в плюсе, кроме
+  самого прибыльного (Base). Если есть якорь - вердикт: якорь был в плюсе
+  -> удача (лесенка расширений вниз), в минусе -> неудача (вверх); якорь
+  снимается. Лесенка Base не меняется.
+- Лесенка Base исчерпана и пришёл разворот вниз на её последней ступени -
+  финальная свёртка: один ордер на все уровни в плюсе и на столько
+  убыточных, сколько они покрывают (итог >= 0). После этого бот
+  останавливается.
 """
 from math import floor
 
@@ -18,6 +18,7 @@ from action_resolver.pyramid_2_strategy.pyr_ha_breakout_signal import (
 )
 from action_resolver.pyramid_max_strategy.max_market import (
     get_profitable_levels,
+    is_level_in_profit,
     without_most_profitable,
 )
 from utils.utils import get_inverse_side
@@ -161,48 +162,14 @@ class MaxProfitCloser:
         return round(lo * step, 12)
 
 
-class MaxTakeProfit:
-    """Цена дошла до цели следующего расширения, а в плюсе уже
-    take_profit_levels уровней кроме самого прибыльного -> закрыть их
-    вместо открытия расширения. Base и фронт не меняются: на следующем
-    шаге расширение откроется по обычной логике."""
+class MaxExtensionReversal:
+    """Пробой HA против позиции на ТФ расширений (зеркально пробою входа
+    из pyramid_2): закрыть уровни в плюсе кроме Base и вынести вердикт
+    стеночке.
 
-    def __init__(self, state_store, app_ctx, extension_open, closer):
-        self.state_store = state_store
-        self.app_ctx = app_ctx
-        self.extension_open = extension_open
-        self.closer = closer
-
-    def process(self, close_price: float) -> ResolveResult | None:
-        data = self.state_store.data
-
-        active_price = self.extension_open.get_active_price()
-        if not self.extension_open.is_target_reached(active_price):
-            return None
-
-        levels = self.closer.get_levels_except_best(close_price)
-        if len(levels) < data.take_profit_levels:
-            return None
-
-        self.app_ctx.logger.info(
-            f"[TP CLOSE] price={close_price} "
-            f"| target={self.extension_open.get_target_price()} "
-            f"| levels={len(levels)} >= {data.take_profit_levels} "
-            f"| stack={len(data.stack.entries)}"
-        )
-        return self.closer.close_levels(levels, close_price, "TP CLOSE")
-
-
-class MaxReversal:
-    """Пробой HA против позиции на ТФ пирамиды (зеркально пробою входа из
-    pyramid_2).
-
-    Промежуточная ступень: закрыть уровни в плюсе кроме самого прибыльного
-    и сдвинуть лесенку (ТФ пирамиды - следующая ступень). Если в плюсе только самый
-    прибыльный - ничего (защита от каскада: сразу после перехода сигнал
-    старшего ТФ может быть уже активен).
-
-    Последняя ступень: финальная свёртка, пирамида закончена.
+    Вердикт выносится по состоянию якоря до закрытия и только когда
+    закрывать нечего или всё выбранное закрыто (при частичном исполнении
+    закрытие повторяется на следующем шаге, вердикт - после него).
     """
 
     def __init__(self, state_store, app_ctx, market, closer):
@@ -217,16 +184,14 @@ class MaxReversal:
 
     def process(self, close_price: float) -> ResolveResult | None:
         data = self.state_store.data
-        tf = self.market.get_stack_tf()
-        is_last = self.market.is_last_stack_tf()
+        anchor = self.market.get_anchor_level()
+        levels = self.closer.get_levels_except_best(close_price)
 
-        if not is_last:
-            # Без сигнала дёргать proxy незачем, но и с сигналом закрывать
-            # нечего, если в плюсе только самый прибыльный уровень.
-            levels = self.closer.get_levels_except_best(close_price)
-            if not levels:
-                return None
+        # Ни якоря, ни уровней на закрытие: разворот ничего не делает
+        if anchor is None and not levels:
+            return None
 
+        tf = self.market.get_extension_tf()
         result = self.signal.is_entry(
             tf=tf,
             side=get_inverse_side(data.side),
@@ -235,35 +200,76 @@ class MaxReversal:
         if not result.ok:
             return None
 
-        if is_last:
-            self.app_ctx.logger.info(
-                f"[FINAL EXIT] price={close_price} | tf={tf} "
-                f"| ha_level={result.details.level} "
-                f"| in_profit={len(self.closer.get_levels(close_price))} "
-                f"of {len(data.stack.entries)}"
+        anchor_in_profit = (
+            anchor is not None
+            and is_level_in_profit(
+                anchor, data.side, close_price,
+                self.closer.trading_info.fee_taker,
             )
-            return self.closer.final_fold(close_price, "FINAL EXIT")
+        )
 
         self.app_ctx.logger.info(
-            f"[REVERSAL CLOSE] price={close_price} | tf={tf} "
-            f"| ha_level={result.details.level} "
-            f"| close={len(levels)} | keep best "
+            f"[EXT REVERSAL] price={close_price} | tf={tf} "
+            f"| ha_level={result.details.level} | close={len(levels)} "
+            f"| anchor={data.anchor_price} "
+            f"({'in profit' if anchor_in_profit else 'none' if anchor is None else 'in loss'}) "
             f"| stack={len(data.stack.entries)}"
         )
-        close_result = self.closer.close_levels(
-            levels, close_price, "REVERSAL CLOSE"
+
+        close_result = None
+        if levels:
+            close_result = self.closer.close_levels(
+                levels, close_price, "EXT CLOSE"
+            )
+            all_closed = close_result.executed and not any(
+                lv in data.stack.entries for lv in levels
+            )
+            if not all_closed:
+                return close_result
+
+        status = close_result.status if close_result else "EXT REVERSAL"
+        if anchor is not None:
+            data.anchor_price = None
+            self.market.move_extension_ladder(success=anchor_in_profit)
+            verdict = "SUCCESS" if anchor_in_profit else "FAIL"
+            status += f" | {verdict} -> ext tf {self.market.get_extension_tf()}"
+
+        return ResolveResult(True, status)
+
+
+class MaxFinalExit:
+    """Лесенка Base исчерпана (Base открыта на последней ступени) и пришёл
+    разворот вниз на последней ступени: финальная свёртка, пирамида
+    закончена."""
+
+    def __init__(self, state_store, app_ctx, closer):
+        self.state_store = state_store
+        self.app_ctx = app_ctx
+        self.closer = closer
+        self.signal = HAReversalSignal(
+            proxy_driver=app_ctx.proxy_driver,
+            symbol=state_store.data.symbol,
         )
 
-        # Все выбранные уровни закрыты -> ТФ пирамиды на ступень выше.
-        # При частичном исполнении остаёмся на этом ТФ и повторяем.
-        if close_result.executed and not any(
-            lv in data.stack.entries for lv in levels
-        ):
-            if self.market.advance_ladder("REVERSAL"):
-                new_tf = self.market.get_stack_tf()
-                self.app_ctx.logger.info(f"[ESCALATE] tf {tf} -> {new_tf}")
-                return ResolveResult(
-                    True, f"{close_result.status} | tf -> {new_tf}"
-                )
+    def process(self, close_price: float) -> ResolveResult | None:
+        data = self.state_store.data
+        ladder = data.tf_ladder
+        if not ladder.exhausted:
+            return None
 
-        return close_result
+        tf = ladder.last_tf
+        result = self.signal.is_entry(
+            tf=tf,
+            side=get_inverse_side(data.side),
+            price=close_price,
+        )
+        if not result.ok:
+            return None
+
+        self.app_ctx.logger.info(
+            f"[FINAL EXIT] price={close_price} | tf={tf} "
+            f"| ha_level={result.details.level} "
+            f"| in_profit={len(self.closer.get_levels(close_price))} "
+            f"of {len(data.stack.entries)}"
+        )
+        return self.closer.final_fold(close_price, "FINAL EXIT")

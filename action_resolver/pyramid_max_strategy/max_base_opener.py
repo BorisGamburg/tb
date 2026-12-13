@@ -7,7 +7,8 @@ class MaxBaseOpener(PyrHaBreakoutOpener):
 
     Используется и при пустом стеке, и в RECOVERY. tf_set - лесенка
     tf_ladder: сигнал на ступени index. Сдвиг лесенки после открытия
-    (ТФ пирамиды становится ступенью Base) делает вызывающий код.
+    делает вызывающий код. Якорь при новой Base снимается: новая пирамида
+    начинается без стеночки.
     """
 
     def open(
@@ -30,6 +31,7 @@ class MaxBaseOpener(PyrHaBreakoutOpener):
         # Учёт добавляет открытый уровень в конец стека: это и есть Base
         # с фактической ценой исполнения.
         data.pyramid_front_price = data.stack.entries[-1].price
+        data.anchor_price = None
         self.state_store.save()
 
         self.app_ctx.logger.info(

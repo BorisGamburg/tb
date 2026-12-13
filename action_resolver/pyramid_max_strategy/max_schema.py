@@ -4,7 +4,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from action_processor.state.pct import Pct
 from action_processor.state.stack_schema import StackData
-from action_resolver.pyramid_max_strategy.max_tf_ladder import TfLadder
+from action_resolver.pyramid_max_strategy.max_tf_ladder import (
+    ExtensionLadder,
+    TfLadder,
+)
 
 
 class MaxSchema(BaseModel):
@@ -22,21 +25,20 @@ class MaxSchema(BaseModel):
     side: Literal["Buy", "Sell"]
     strategy: str
 
-    # Лесенка ТФ с одним указателем: новая Base - ступень index, пирамида -
-    # ступень index - 1 (см. max_tf_ladder.py). bb ступени - фильтр
-    # положения цены в канале Боллинджера (1 - выкл.).
+    # Лесенка Base (тормоз): новая Base на ступени index размером
+    # base_qty_pct ступени, затем index + 1. bb - фильтр Боллинджера.
     tf_ladder: TfLadder
 
-    # Объём уровня, % баланса
-    open_qty_pct: Pct
+    # Лесенка расширений (термостат): ТФ якоря, разворота на закрытие и
+    # ATR шага. Удача стеночки -> index - 1, неудача -> index + 1.
+    extension_ladder: ExtensionLadder
 
-    # --- Пирамида ---
-    # Шаг = step_atr_mult * ATR: для расширений ATR(ТФ пирамиды), для
-    # новой Base в RECOVERY - ATR(ТФ новой Base)
+    # Размер якоря и расширения, % баланса
+    extension_qty_pct: Pct
+
+    # Шаг = step_atr_mult * ATR: расширения и якорь - ATR(ТФ ступени
+    # расширений), новая Base - ATR(ТФ ступени Base)
     step_atr_mult: float = Field(gt=0)
-    # TP: цена дошла до цели следующего расширения, а в плюсе уже столько
-    # уровней кроме самого прибыльного -> закрыть их вместо расширения
-    take_profit_levels: int = Field(ge=1)
 
     # --- Аварийная защита от ликвидации ---
     # Максимальная стоимость стека (qty * цена), % от баланса.
@@ -48,9 +50,13 @@ class MaxSchema(BaseModel):
     order_notifications_enabled: bool
 
     # --- Состояние (пишет стратегия) ---
-    # Фронт пирамиды: цена последнего открытого уровня (Base или
+    # Фронт пирамиды: цена последнего открытого уровня (Base, якоря или
     # расширения). Цель следующего расширения = фронт + шаг (лонг)
     pyramid_front_price: Optional[float]
+
+    # Якорь: первое расширение стеночки, открытое по развороту вверх на
+    # ТФ расширений. null - якоря нет. По нему решается удача стеночки.
+    anchor_price: Optional[float]
 
     # --- Stack / текущие уровни ---
     stack: StackData

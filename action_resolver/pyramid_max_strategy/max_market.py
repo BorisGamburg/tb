@@ -1,5 +1,5 @@
-"""Рыночные величины pyramid_max: ATR, шаг, фронт пирамиды, сдвиг лесенки
-ТФ, BE произвольного набора уровней."""
+"""Рыночные величины pyramid_max: ATR, шаг, фронт пирамиды, якорь, сдвиг
+лесенок, BE произвольного набора уровней."""
 from math import fsum, isfinite
 
 
@@ -53,8 +53,8 @@ def is_level_in_profit(level, side: str, price: float, fee_taker: float) -> bool
 
 
 def get_profitable_levels(entries, side: str, price: float, fee_taker: float):
-    """Уровни, которые сейчас в плюсе. Только с ними работают TP и
-    разворот; остальные уровни стратегия не трогает."""
+    """Уровни, которые сейчас в плюсе. Только с ними работает разворот;
+    остальные уровни стратегия не трогает (кроме финальной свёртки)."""
     return [
         level for level in entries
         if is_level_in_profit(level, side, price, fee_taker)
@@ -72,15 +72,26 @@ def get_most_profitable_level(levels, side: str):
 
 
 def without_most_profitable(levels, side: str):
-    """Набор без самого прибыльного уровня (его TP и промежуточный
-    разворот не закрывают)."""
+    """Набор без самого прибыльного уровня (Base: разворот на ТФ
+    расширений её не закрывает)."""
     best = get_most_profitable_level(levels, side)
     return [level for level in levels if level is not best]
 
 
+PRICE_EPS = 1e-12
+
+
+def find_level(entries, price: float):
+    """Уровень стека с ценой price (якорь) или None."""
+    for level in entries:
+        if abs(level.price - price) <= PRICE_EPS * max(1.0, abs(price)):
+            return level
+    return None
+
+
 class MaxMarket:
-    """ATR и шаг по ТФ пирамиды с кэшем на один шаг бота, фронт пирамиды
-    и сдвиг лесенки tf_ladder (ТФ пирамиды = ступень index - 1)."""
+    """ATR и шаг по ТФ лесенки расширений с кэшем на один шаг бота, фронт
+    пирамиды, якорь и сдвиг лесенок."""
 
     def __init__(self, state_store, app_ctx):
         self.state_store = state_store
@@ -91,20 +102,14 @@ class MaxMarket:
     def begin_tick(self) -> None:
         self._atr_cache.clear()
 
-    def get_stack_tf(self) -> str:
-        """ТФ пирамиды: ступень tf_ladder.index - 1."""
-        tf = self.state_store.data.tf_ladder.pyramid_tf
-        if tf is None:
-            raise RuntimeError(
-                "ТФ пирамиды не определён: tf_ladder.index = 0 при "
-                "непустом стеке"
-            )
-        return tf
+    def get_extension_tf(self) -> str:
+        """ТФ расширений: текущая ступень extension_ladder."""
+        return self.state_store.data.extension_ladder.tf
 
     def get_atr(self, tf: str | None = None) -> float:
-        """ATR последней закрытой свечи tf (по умолчанию ТФ пирамиды)."""
+        """ATR последней закрытой свечи tf (по умолчанию ТФ расширений)."""
         data = self.state_store.data
-        tf = tf or self.get_stack_tf()
+        tf = tf or self.get_extension_tf()
 
         if tf in self._atr_cache:
             return self._atr_cache[tf]
@@ -125,8 +130,15 @@ class MaxMarket:
         return atr
 
     def get_step(self) -> float:
-        """Шаг расширений в цене: step_atr_mult * ATR(ТФ пирамиды)."""
+        """Шаг якоря и расширений: step_atr_mult * ATR(ТФ расширений)."""
         return self.state_store.data.step_atr_mult * self.get_atr()
+
+    def find_too_close(self, price: float, step: float):
+        """Уровень стека ближе step к price или None."""
+        for level in self.state_store.data.stack.entries:
+            if abs(level.price - price) < step:
+                return level
+        return None
 
     def get_front_price(self) -> float | None:
         """Фронт пирамиды. Если не записан (стек от старого состояния),
@@ -148,24 +160,48 @@ class MaxMarket:
             self._warned_no_front = True
         return level.price
 
-    def is_last_stack_tf(self) -> bool:
-        """Пирамида на последней ступени: разворот её заканчивает."""
-        return self.state_store.data.tf_ladder.pyramid_on_last_step
+    def get_anchor_level(self):
+        """Уровень якоря или None (якоря нет). Якорь задан, а уровня в
+        стеке нет - ошибка: снять якорь может только вердикт."""
+        data = self.state_store.data
+        if data.anchor_price is None:
+            return None
+        level = find_level(data.stack.entries, data.anchor_price)
+        if level is None:
+            raise RuntimeError(
+                f"Якорь {data.anchor_price} не найден в стеке"
+            )
+        return level
 
-    def advance_ladder(self, reason: str) -> bool:
-        """tf_ladder.index + 1 (после Base или промежуточного разворота),
-        сохранение и лог. False - лесенка уже исчерпана."""
+    def advance_base_ladder(self, reason: str) -> bool:
+        """tf_ladder.index + 1 (после открытия Base), сохранение и лог.
+        False - лесенка уже исчерпана."""
         ladder = self.state_store.data.tf_ladder
         old_index = ladder.index
         if not ladder.advance():
             return False
 
-        self._atr_cache.clear()
         self.state_store.save()
 
         base = "исчерпана" if ladder.exhausted else ladder.tf
         self.app_ctx.logger.info(
-            f"[LADDER] {reason} | index {old_index} -> {ladder.index} "
-            f"| пирамида: {ladder.pyramid_tf} | новая Base: {base}"
+            f"[BASE LADDER] {reason} | index {old_index} -> {ladder.index} "
+            f"| новая Base: {base}"
         )
         return True
+
+    def move_extension_ladder(self, success: bool) -> None:
+        """Вердикт стеночки: удача - ступень вниз, неудача - вверх (в
+        пределах лесенки). Сохранение и лог."""
+        ladder = self.state_store.data.extension_ladder
+        old_tf = ladder.tf
+        moved = ladder.down() if success else ladder.up()
+        if moved:
+            self._atr_cache.clear()
+        self.state_store.save()
+
+        verdict = "SUCCESS" if success else "FAIL"
+        self.app_ctx.logger.info(
+            f"[EXT LADDER] {verdict} | tf {old_tf} -> {ladder.tf}"
+            f"{'' if moved else ' (край лесенки)'}"
+        )
