@@ -33,3 +33,7 @@ class ConfigShelf:
             for entry in symbol_dir.iterdir()
             if entry.is_file() and entry.suffix == ".yaml"
         )
+
+    def has_bot(self, symbol: str, bot: str) -> bool:
+        configs = self.bot_configs(symbol)
+        return configs is not None and f"{symbol}/{bot}.yaml" in configs
