@@ -14,6 +14,7 @@ from action_processor.action_service import ActionService
 from action_processor.external_command_processor import ExternalCommandProcessor
 from action_processor.level_welder import LevelWelder
 from action_processor.process_result import ProcessResult
+from action_processor.status_board import StatusBoard
 from action_resolver.resolve_result import ResolveResult
 
 
@@ -70,6 +71,16 @@ class ActionProcessor:
             state_store=self.state_store,
         )
         self.app_ctx.notifier = self.notifier
+
+        # 7. Табло: живая строка в файл data/status/<СИМВОЛ>/<бот>.json для клиента
+        self.status_board = StatusBoard(
+            status_file=(
+                self.app_ctx.dir_ctx.status_dir
+                / self.config_file_path.parent.name
+                / f"{self.config_file_path.stem}.json"
+            ),
+            logger=self.logger,
+        )
 
 
     def _get_external_command(self) -> dict | None:
@@ -161,6 +172,7 @@ class ActionProcessor:
 
                     # Обновляем строку статуса 
                     self.live.update(resolve_result.status)
+                    self.status_board.show(resolve_result.status)
 
                     # Стратегия сообщила о завершении работы
                     if self.strategy.finished:

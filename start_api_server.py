@@ -10,6 +10,7 @@ from api_server.config_shelf import ConfigShelf
 from api_server.courier import Courier
 from api_server.librarian import Librarian
 from api_server.process_scout import ProcessScout
+from api_server.spectator import Spectator
 
 
 def parse_args() -> argparse.Namespace:
@@ -19,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--config-dir", type=Path, default=data_dir / "config")
     parser.add_argument("--log-dir", type=Path, default=data_dir / "log")
+    parser.add_argument("--status-dir", type=Path, default=data_dir / "status")
     return parser.parse_args()
 
 
@@ -33,6 +35,7 @@ if __name__ == "__main__":
     chronicler = Chronicler(log_dir=args.log_dir)
     librarian = Librarian(config_dir=args.config_dir)
     courier = Courier()
+    spectator = Spectator(status_dir=args.status_dir)
 
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator), host="127.0.0.1", port=args.port)

@@ -25,6 +25,7 @@ class DirCtx:
     log_dir: Path
     state_dir: Path
     config_dir: Path
+    status_dir: Path
 
 @dataclass(slots=True)
 class AppContext:
@@ -58,6 +59,7 @@ def prepare_dirs(
     log_dir = project_root_dir / "data" / "log"
     state_dir = project_root_dir / "data" / "state"
     config_dir = project_root_dir / "data" / "config"
+    status_dir = project_root_dir / "data" / "status"
 
     log_dir.mkdir(
         parents=True,
@@ -79,6 +81,7 @@ def prepare_dirs(
         log_dir=log_dir,
         state_dir=state_dir,
         config_dir=config_dir,
+        status_dir=status_dir,
     )
 
 # Инициализируем инфраструктуру приложения: логгеры, телеграм, прокси

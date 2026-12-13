@@ -6,6 +6,7 @@ from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.courier import Courier
 from api_server.librarian import Librarian
+from api_server.spectator import Spectator
 
 DEFAULT_LOG_LINES = 500
 MAX_LOG_LINES = 5000
@@ -37,6 +38,7 @@ def create_app(
     chronicler: Chronicler,
     librarian: Librarian,
     courier: Courier,
+    spectator: Spectator,
 ) -> FastAPI:
     """
     Узкое API для клиента tb_client: чтение данных ботов и одна команда
@@ -86,6 +88,18 @@ def create_app(
         if result is None:
             # Бот как раз переписывает файл - клиент повторит при следующем опросе
             return busy("config")
+        return result
+
+    @app.get("/symbols/{symbol}/bots/{bot}/status")
+    def bot_status(symbol: str, bot: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+
+        result = spectator.look(symbol, bot)
+        if result is None:
+            return not_found("status")
         return result
 
     @app.post("/symbols/{symbol}/bots/{bot}/stack/merge")
