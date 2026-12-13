@@ -285,27 +285,6 @@ def get_chart_geometry(
     )
 
 
-def get_max_zoom(candles, levels, chart_height):
-    # Наибольшее увеличение, при котором все уровни ещё видны
-    if not levels:
-        return 1.0
-
-    price_min, price_max = get_price_range(candles, levels)
-    prices = [price for price, qty in levels]
-    levels_range = max(prices) - min(prices)
-
-    if levels_range <= 0:
-        return 1.0
-
-    return max(
-        1.0,
-        (chart_height - 20)
-        / chart_height
-        * (price_max - price_min)
-        / levels_range,
-    )
-
-
 def create_chart(
     candles,
     levels,
@@ -315,7 +294,6 @@ def create_chart(
     price_axis_width,
     center_y,
     time_axis_y=None,  # Делаем опциональным
-    zoom=1.0,
 ):
     scene = QGraphicsScene()
 
@@ -343,16 +321,6 @@ def create_chart(
         left_margin=left_margin,
         right_margin=60,
     )
-
-    # Увеличение только по цене: растягиваем вокруг середины уровней
-    if zoom > 1 and levels:
-        prices = [price for price, qty in levels]
-        center_price = (min(prices) + max(prices)) / 2
-        y_scale *= zoom
-
-        half_range = chart_height / 2 / y_scale
-        price_min = center_price - half_range
-        price_max = center_price + half_range
 
     price_to_y = create_price_to_y(
         center_price,

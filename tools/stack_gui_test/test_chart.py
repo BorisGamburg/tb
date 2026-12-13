@@ -10,11 +10,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from chart import create_chart, get_max_zoom
+from chart import create_chart
 from chart_view import ChartView
 from market_data import get_candles
 from PySide6.QtWidgets import QGraphicsView
 
+
+
+# Предел увеличения по вертикали (сцена в MAX_ZOOM раз выше окна)
+MAX_ZOOM = 64.0
 
 
 def load_config(config_path):
@@ -187,16 +191,21 @@ def main():
     )
 
     def build_scene(levels, zoom):
+        # Увеличение растягивает график по вертикали: высота графика
+        # chart_height * zoom, верх остаётся на месте, сцена становится
+        # выше окна и прокручивается. Все уровни остаются на сцене.
+        height = chart_height * zoom
+        top = center_y - chart_height / 2
+        scene_center_y = top + height / 2
         return create_chart(
             candles,
             levels,
             candle_count,
             candle_spacing,
-            chart_height,
+            height,
             price_axis_width,
-            center_y,
-            time_axis_y,
-            zoom,
+            scene_center_y,
+            scene_center_y + height / 2 + 20,
         )
 
     first_scene = build_scene(levels, 1.0)
@@ -208,8 +217,7 @@ def main():
         nonlocal zoom
 
         levels = get_levels(config)
-        max_zoom = get_max_zoom(candles, levels, chart_height)
-        new_zoom = min(max(zoom * factor, 1.0), max_zoom)
+        new_zoom = min(max(zoom * factor, 1.0), MAX_ZOOM)
 
         if abs(new_zoom - zoom) < 1e-9:
             return
@@ -226,6 +234,12 @@ def main():
     def show_scene(levels, selected_prices):
         old_scene = view.scene()
 
+        # Доля прокрутки по вертикали: после перерисовки смотрим на то же
+        # место графика
+        bar = view.verticalScrollBar()
+        total = bar.maximum() + bar.pageStep()
+        center = (bar.value() + bar.pageStep() / 2) / total if total else 0.5
+
         scene = build_scene(levels, zoom)
 
         for item in scene.items():
@@ -236,15 +250,12 @@ def main():
         view.setScene(scene)
         old_scene.deleteLater()
 
+        total = bar.maximum() + bar.pageStep()
+        bar.setValue(int(center * total - bar.pageStep() / 2))
+
     def redraw_after_merge():
-        nonlocal zoom
-
-        # Уровни из обновлённого конфига, масштаб - прежний,
-        # но не больше, чем позволяет новый набор уровней
+        # Уровни из обновлённого конфига, масштаб и прокрутка - прежние
         levels = get_levels(config)
-        max_zoom = get_max_zoom(candles, levels, chart_height)
-        zoom = min(zoom, max_zoom)
-
         show_scene(levels, set())
 
     def on_merge():

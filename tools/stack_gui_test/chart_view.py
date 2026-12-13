@@ -15,8 +15,9 @@ class ChartView(QGraphicsView):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
+        # Увеличенный график выше окна: прокрутка по вертикали
         self.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
 
         self.setDragMode(
@@ -33,6 +34,13 @@ class ChartView(QGraphicsView):
         )
 
     def wheelEvent(self, event):
+        # Колесо - прокрутка по вертикали, Ctrl + колесо - масштаб вида
+        if not (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            super().wheelEvent(event)
+            return
+
         if event.angleDelta().y() > 0:
             factor = 1.15
         else:
