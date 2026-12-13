@@ -386,6 +386,46 @@ def request_proxy_cashflow(symbol, sides, since_str):
     return result
 
 
+def request_proxy_balance():
+    """Баланс депозита из proxy (USDT) или None, если proxy недоступен."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        import logging
+        from prog.proxy_server.proxy_driver import ProxyDriver
+        driver = ProxyDriver(logging.getLogger("calc_closed_lots"))
+        return D(driver.get_balance())
+    except Exception as err:
+        print(f"⚠️ баланс из proxy не получен ({err})", file=sys.stderr)
+        return None
+
+
+def print_deposit(symbol, balance, sides):
+    """Блок ДЕПОЗИТ: баланс и по каждой стороне открытый объём и полный
+    итог (закрытые + funding + открытые) в USDT и в % от баланса.
+    sides: {direction: (open_qty, price, full_total)}."""
+    def pct(value, sign=True):
+        if balance is None or balance <= 0:
+            return ""
+        fmt = "+.2f" if sign else ".2f"
+        return f"  ({value / balance * 100:{fmt}}% депозита)"
+
+    print(f"\n{'=' * 60}\nДЕПОЗИТ\n{'=' * 60}")
+    if balance is None:
+        print("Баланс: нет данных (proxy недоступен)")
+    else:
+        print(f"Баланс: {balance:.2f} USDT")
+    grand = Decimal(0)
+    for direction, (open_qty, price, full_total) in sides.items():
+        volume = open_qty * price if price is not None else None
+        vol_text = (f"{volume:.2f} USDT{pct(volume, sign=False)}"
+                    if volume is not None else "нет цены")
+        print(f"{direction}: открыто {open_qty} {symbol} = {vol_text}")
+        print(f"{direction}: полный итог {full_total:+.4f} USDT{pct(full_total)}")
+        grand += full_total
+    if len(sides) > 1:
+        print(f"Полный итог по {symbol} (с открытыми): {grand:+.4f} USDT{pct(grand)}")
+
+
 def print_proxy_check(direction, script_total, open_qty, cf, price):
     """Сверка итога стороны со proxy. Цена та же, что в расчёте скрипта."""
     print(f"\nСверка с proxy (status={cf.get('status')}):")
@@ -830,6 +870,7 @@ def main():
     all_closed = []
     totals = {}
     stacks = {}
+    deposit_sides = {}
     for direction in directions:
         execs = load_execs(args.dsn, args.table, args.symbol, direction,
                            args.since, bots=args.bot)
@@ -871,9 +912,10 @@ def main():
         totals[direction], full_total = print_report(
             direction, closed_lots, open_lots, funding_pnl, current_price,
             show_open_lots=args.open_lots)
+        open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
+        deposit_sides[direction] = (open_qty, current_price, full_total)
         cf = proxy_cf.get(DIRECTIONS[direction]["open_side"])
         if cf is not None and cf.get("status") in ("ok", "mismatch"):
-            open_qty = sum((l["qty"] for l in open_lots), Decimal(0))
             print_proxy_check(direction, full_total, open_qty, cf, current_price)
         if args.daily:
             print_daily(direction, closed_lots, args.since)
@@ -884,6 +926,8 @@ def main():
     if len(totals) > 1:
         print(f"\n{'=' * 60}\nВСЕГО по {args.symbol} (Short + Long, с Funding): "
               f"{sum(totals.values()):.8f}")
+    if deposit_sides:
+        print_deposit(args.symbol.upper(), request_proxy_balance(), deposit_sides)
     if args.stack:
         for direction, open_lots in stacks.items():
             side = DIRECTIONS[direction]["open_side"]
