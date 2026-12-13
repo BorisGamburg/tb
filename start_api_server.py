@@ -7,6 +7,7 @@ from api_server.api_app import create_app
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.config_shelf import ConfigShelf
+from api_server.librarian import Librarian
 from api_server.process_scout import ProcessScout
 
 
@@ -29,6 +30,7 @@ if __name__ == "__main__":
     )
 
     chronicler = Chronicler(log_dir=args.log_dir)
+    librarian = Librarian(config_dir=args.config_dir)
 
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian), host="127.0.0.1", port=args.port)

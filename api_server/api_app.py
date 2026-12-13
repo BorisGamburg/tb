@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
+from api_server.librarian import Librarian
 
 DEFAULT_LOG_LINES = 500
 MAX_LOG_LINES = 5000
@@ -12,7 +13,11 @@ def not_found(what: str) -> JSONResponse:
     return JSONResponse(status_code=404, content={"error": f"{what} not found"})
 
 
-def create_app(roster: BotRoster, chronicler: Chronicler) -> FastAPI:
+def busy(what: str) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"error": f"{what} busy"})
+
+
+def create_app(roster: BotRoster, chronicler: Chronicler, librarian: Librarian) -> FastAPI:
     """
     Узкое API для клиента tb_client: только чтение данных ботов.
     """
@@ -47,6 +52,19 @@ def create_app(roster: BotRoster, chronicler: Chronicler) -> FastAPI:
         result = chronicler.tail(symbol, bot, max_lines)
         if result is None:
             return not_found("log")
+        return result
+
+    @app.get("/symbols/{symbol}/bots/{bot}/config")
+    def bot_config(symbol: str, bot: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+
+        result = librarian.read(symbol, bot)
+        if result is None:
+            # Бот как раз переписывает файл - клиент повторит при следующем опросе
+            return busy("config")
         return result
 
     return app
