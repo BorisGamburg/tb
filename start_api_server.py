@@ -14,6 +14,7 @@ from api_server.dispatcher import Dispatcher
 from api_server.librarian import Librarian
 from api_server.process_scout import ProcessScout
 from api_server.scribe import Scribe
+from api_server.screen_keeper import ScreenKeeper
 from api_server.spectator import Spectator
 
 
@@ -56,9 +57,10 @@ if __name__ == "__main__":
     courier = Courier()
     spectator = Spectator(status_dir=args.status_dir)
 
-    # Ботов запускаем тем же Python (venv), что и api_server, из каталога prog
+    # Ботов запускаем в screen тем же Python (venv), что и api_server, из каталога prog
     dispatcher = Dispatcher(
         scout=scout,
+        keeper=ScreenKeeper(scout=scout),
         prog_dir=Path(__file__).resolve().parent,
         python=sys.executable,
         log_dir=args.log_dir,

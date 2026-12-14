@@ -1,26 +1,28 @@
 import os
+import shlex
 import signal
-import subprocess
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 from api_server.process_scout import BOT_SCRIPT, ProcessScout
+from api_server.screen_keeper import ScreenKeeper
 
 STOP_WAIT_SEC = 30
 START_CHECK_SEC = 5
 POLL_SEC = 0.2
-STDERR_TAIL_LINES = 40
+SCREEN_TAIL_LINES = 40
 
 
 class Dispatcher:
     """
-    Диспетчер: запускает и останавливает ботов вместо screen.
+    Диспетчер: запускает и останавливает ботов.
 
-    Запуск - отдельный процесс в своей сессии (setsid): Ctrl+C или перезапуск
-    api_server его не задевает. Обычный вывод выбрасываем (лог бот пишет сам),
-    вывод ошибок - в data/log/<СИМВОЛ>/<бот>.err, там видно падение при старте.
+    Запуск - как руками: в сессии screen символа (ARIAUSDT -> aria) в окне
+    с именем бота печатается команда запуска. Нет сессии или окна - создаются.
+    Бот остается в screen, его можно смотреть и останавливать там же.
+    Упал при старте - в ответе вывод окна за время запуска
+    (остается в data/log/<СИМВОЛ>/<бот>.start.txt).
 
     Остановка - SIGINT, то же, что Ctrl+C: бот сохраняет состояние.
     Принудительно (kill -9) не убиваем никогда.
@@ -31,6 +33,7 @@ class Dispatcher:
     def __init__(
         self,
         scout: ProcessScout,
+        keeper: ScreenKeeper,
         prog_dir: Path,
         python: str,
         log_dir: Path,
@@ -40,6 +43,7 @@ class Dispatcher:
         start_check_sec: float = START_CHECK_SEC,
     ):
         self.scout = scout
+        self.keeper = keeper
         self.prog_dir = prog_dir
         self.python = python
         self.log_dir = log_dir
@@ -49,6 +53,12 @@ class Dispatcher:
         self.start_check_sec = start_check_sec
         # Одно действие за раз: два быстрых клика не запустят двух ботов
         self.lock = threading.Lock()
+
+    # ARIAUSDT -> aria: так названы сессии screen на сервере
+    @staticmethod
+    def session_name(symbol: str) -> str:
+        name = symbol.lower()
+        return name.removesuffix("usdt") or name
 
     def start(self, symbol: str, bot: str) -> dict:
         with self.lock:
@@ -74,38 +84,52 @@ class Dispatcher:
         if running >= 2:
             return self._refuse(config, "start", "bot duplicated")
 
-        err_file = self.log_dir / symbol / f"{bot}.err"
-        err_file.parent.mkdir(parents=True, exist_ok=True)
+        session_name = self.session_name(symbol)
+        place = f"{session_name} / {bot}"
 
-        with err_file.open("w", encoding="utf-8") as err:
-            process = subprocess.Popen(
-                [self.python, self.bot_script, "--config", config],
-                cwd=self.prog_dir,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-                start_new_session=True,
-            )
+        session, problem = self.keeper.session(session_name)
+        if problem:
+            return self._refuse(config, "start", problem, place)
 
-        # Забираем код завершения, иначе завершившийся бот висит зомби
-        waiter = threading.Thread(target=process.wait, daemon=True)
-        waiter.start()
+        window, problem = self.keeper.window(session, bot)
+        if problem:
+            return self._refuse(config, "start", problem, place)
 
-        # Бот, упавший на старте (например, ошибка в конфиге), завершается сразу
-        waiter.join(self.start_check_sec)
-        if not waiter.is_alive():
-            self.logger.warning(
-                f"START {config}: бот завершился при старте, код {process.returncode}"
-            )
+        shell = self.keeper.shell(session, window)
+        if shell is None:
+            return self._refuse(config, "start", "screen window has no shell", place)
+        if self.keeper.busy(shell):
+            # Там что-то выполняется - напечатанное ушло бы в чужую программу
+            return self._refuse(config, "start", "screen window busy", place)
+
+        # Вывод окна на время запуска: если бот упадет, покажем клиенту, что было в окне
+        record = self.log_dir / symbol / f"{bot}.start.txt"
+        self.keeper.record_on(session, window, record)
+
+        # Как набрал бы человек: стрелка вверх в окне повторит запуск
+        self.keeper.type(session, window, (
+            f"cd {shlex.quote(str(self.prog_dir))} && "
+            f"{shlex.quote(self.python)} {self.bot_script} --config {shlex.quote(config)}"
+        ))
+
+        # Бот, упавший на старте (например, ошибка в конфиге), за это время завершится
+        time.sleep(self.start_check_sec)
+        pids = self.scout.pids(config)
+        self.keeper.record_off(session, window)
+
+        if not pids:
+            screen_text = self.keeper.read_record(record)
+            self.logger.warning(f"START {config}: бот не работает через {self.start_check_sec:g} с после запуска ({place})")
             return {
                 "ok": False,
                 "error": "bot exited at start",
-                "exit_code": process.returncode,
-                "stderr": self._tail(err_file),
+                "screen": place,
+                "screen_text": screen_text[-SCREEN_TAIL_LINES:],
             }
 
-        self.logger.info(f"START {config}: запущен, pid {process.pid}")
-        return {"ok": True, "pid": process.pid}
+        record.unlink(missing_ok=True)
+        self.logger.info(f"START {config}: запущен в screen {place}, pid {pids[0]}")
+        return {"ok": True, "pid": pids[0], "screen": place}
 
     def _stop(self, symbol: str, bot: str) -> dict:
         config = f"{symbol}/{bot}.yaml"
@@ -135,14 +159,10 @@ class Dispatcher:
         )
         return {"ok": False, "error": "bot still running", "pid": pid}
 
-    def _refuse(self, config: str, action: str, error: str) -> dict:
-        self.logger.info(f"{action.upper()} {config}: отказ - {error}")
-        return {"ok": False, "error": error}
-
-    @staticmethod
-    def _tail(file: Path) -> list[str]:
-        try:
-            with file.open(encoding="utf-8", errors="replace") as f:
-                return list(deque((line.rstrip("\n") for line in f), STDERR_TAIL_LINES))
-        except OSError:
-            return []
+    def _refuse(self, config: str, action: str, error: str, place: str | None = None) -> dict:
+        where = f" ({place})" if place else ""
+        self.logger.info(f"{action.upper()} {config}: отказ - {error}{where}")
+        result = {"ok": False, "error": error}
+        if place:
+            result["screen"] = place
+        return result

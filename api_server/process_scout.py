@@ -42,6 +42,36 @@ class ProcessScout:
         # Формат: "pid (имя) S ...", имя может содержать пробелы и скобки
         return stat[stat.rfind(")") + 2:][:1] != "Z"
 
+    # Прямые потомки процесса: по ним видно, занят ли bash в окне screen
+    def children(self, pid: int) -> list[int]:
+        result = []
+        for entry in self.proc_dir.iterdir():
+            if entry.name.isdigit() and self._parent(entry) == pid:
+                result.append(int(entry.name))
+        return result
+
+    # Переменные окружения процесса; пусто - процесса нет или нет доступа
+    def environ(self, pid: int) -> dict[str, str]:
+        try:
+            raw = (self.proc_dir / str(pid) / "environ").read_bytes()
+        except OSError:
+            return {}
+        result = {}
+        for part in raw.split(b"\0"):
+            key, sep, value = part.decode(errors="replace").partition("=")
+            if sep:
+                result[key] = value
+        return result
+
+    @staticmethod
+    def _parent(entry: Path) -> int | None:
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            return None
+        # "pid (имя) S ppid ...": имя может содержать пробелы и скобки
+        return int(stat[stat.rfind(")") + 2:].split()[1])
+
     def _all_processes(self) -> list[tuple[int, list[str]]]:
         result = []
 

@@ -1,12 +1,17 @@
 """
-Диспетчер (запуск и остановка ботов), Переписчик (запись конфига)
-и карта схем стратегий. Вместо бота - подставной скрипт start_act_proc.py
-во временном каталоге: Следопыт узнает его по имени, как настоящего.
+Диспетчер (запуск ботов в окнах screen и остановка), Переписчик (запись
+конфига) и карта схем стратегий. Вместо бота - подставной скрипт
+start_act_proc.py во временном каталоге: Следопыт узнает его по имени.
+
+Тесты Диспетчера гоняют настоящий screen: путь к нему - в TB_TEST_SCREEN
+(или screen из PATH). Нет screen - эти тесты пропускаются.
 """
 import logging
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import textwrap
 import time
@@ -22,14 +27,22 @@ from action_resolver.config_schemas import SCHEMAS, schema_for
 from api_server.dispatcher import Dispatcher
 from api_server.process_scout import ProcessScout
 from api_server.scribe import Scribe
+from api_server.screen_keeper import ScreenKeeper
 
 logger = logging.getLogger(__name__)
+
+SCREEN = os.environ.get("TB_TEST_SCREEN") or shutil.which("screen")
+needs_screen = pytest.mark.skipif(SCREEN is None, reason="нет screen")
+
+SYMBOL = "TSTSYMUSDT"
+SESSION = "tstsym"
 
 FAKE_BOT = textwrap.dedent("""
     import argparse, signal, sys, time
     p = argparse.ArgumentParser()
     p.add_argument("--config")
     config = p.parse_args().config
+    print("бот стартовал", config, flush=True)
     if "broken" in config:
         raise ValueError("конфиг сломан")
     if "stubborn" in config:
@@ -38,84 +51,157 @@ FAKE_BOT = textwrap.dedent("""
         while True:
             time.sleep(0.1)
     except KeyboardInterrupt:
-        print("состояние сохранено", file=sys.stderr)
+        print("состояние сохранено", flush=True)
 """)
+
+
+def screen(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([SCREEN, *args], capture_output=True, text=True, timeout=5)
+
+
+def quit_test_sessions() -> None:
+    for line in screen("-ls").stdout.splitlines():
+        m = re.match(r"^\s+(\d+\.%s)\s" % SESSION, line)
+        if m:
+            screen("-S", m.group(1), "-X", "quit")
 
 
 @pytest.fixture
 def prog(tmp_path):
-    prog_dir = tmp_path / "prog"
-    prog_dir.mkdir()
+    # Как на сервере: в пути есть $ (/home/bg25al$/...)
+    prog_dir = tmp_path / "bg25al$" / "prog"
+    prog_dir.mkdir(parents=True)
     (prog_dir / "start_act_proc.py").write_text(FAKE_BOT)
     return prog_dir
 
 
 @pytest.fixture
 def dispatcher(prog, tmp_path):
+    quit_test_sessions()
+    scout = ProcessScout()
     d = Dispatcher(
-        scout=ProcessScout(),
+        scout=scout,
+        keeper=ScreenKeeper(scout=scout, screen=SCREEN),
         prog_dir=prog,
         python=sys.executable,
         log_dir=tmp_path / "log",
         logger=logger,
         stop_wait_sec=3,
-        start_check_sec=1,
+        start_check_sec=1.5,
     )
     yield d
-    # Подчищаем свои подставные процессы, если тест упал посередине
-    for pid in d.scout.pids("TSTSYM/stubborn_bot.yaml") + d.scout.pids("TSTSYM/good_bot.yaml"):
-        os.kill(pid, signal.SIGKILL)
+    # Подчищаем свои подставные процессы и сессии, если тест упал посередине
+    for name in ("stubborn_bot", "good_bot"):
+        for pid in scout.pids(f"{SYMBOL}/{name}.yaml"):
+            os.kill(pid, signal.SIGKILL)
+    quit_test_sessions()
 
 
-def test_start_then_stop(dispatcher, tmp_path):
-    result = dispatcher.start("TSTSYM", "good_bot")
-    assert result["ok"] is True
-    assert dispatcher.scout.pids("TSTSYM/good_bot.yaml") == [result["pid"]]
+def window_output(d: Dispatcher, bot: str, tmp_path: Path, action) -> str:
+    # Что окно бота вывело, пока выполнялось action
+    session, _ = d.keeper.session(SESSION)
+    number, _ = d.keeper.window(session, bot)
+    file = tmp_path / "rec.txt"
+    d.keeper.record_on(session, number, file)
+    action()
+    time.sleep(1.5)
+    d.keeper.record_off(session, number)
+    return "\n".join(d.keeper.read_record(file))
+
+
+def test_session_name():
+    assert Dispatcher.session_name("ARIAUSDT") == "aria"
+    assert Dispatcher.session_name("BEAMUSDT") == "beam"
+    assert Dispatcher.session_name("USDT") == "usdt"
+
+
+@needs_screen
+def test_start_in_screen_then_stop(dispatcher, tmp_path):
+    config = f"{SYMBOL}/good_bot.yaml"
+
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result["ok"] is True, result
+    assert result["screen"] == f"{SESSION} / good_bot"
+    assert dispatcher.scout.pids(config) == [result["pid"]]
+
+    # Бот - потомок bash в окне good_bot сессии tstsym, как запущенный руками
+    session, _ = dispatcher.keeper.session(SESSION)
+    number, _ = dispatcher.keeper.window(session, "good_bot")
+    shell = dispatcher.keeper.shell(session, number)
+    assert dispatcher.scout.children(shell) == [result["pid"]]
 
     # Второй запуск - отказ, дубля нет
-    assert dispatcher.start("TSTSYM", "good_bot") == {"ok": False, "error": "bot already running"}
-    assert len(dispatcher.scout.pids("TSTSYM/good_bot.yaml")) == 1
+    assert dispatcher.start(SYMBOL, "good_bot") == {"ok": False, "error": "bot already running"}
 
-    assert dispatcher.stop("TSTSYM", "good_bot") == {"ok": True}
-    assert dispatcher.scout.pids("TSTSYM/good_bot.yaml") == []
+    # Бот завершился по Ctrl+C своим путем, в окне остался bash
+    output = window_output(
+        dispatcher, "good_bot", tmp_path,
+        lambda: dispatcher.stop(SYMBOL, "good_bot") == {"ok": True} or pytest.fail("не остановлен"),
+    )
+    assert "состояние сохранено" in output
+    assert dispatcher.scout.pids(config) == []
+    assert dispatcher.keeper.shell(session, number) == shell
+    assert not (tmp_path / "log" / SYMBOL / "good_bot.start.txt").exists()
 
-    # Бот завершился по Ctrl+C своим путем (сохранил состояние)
-    err = (tmp_path / "log" / "TSTSYM" / "good_bot.err").read_text()
-    assert "состояние сохранено" in err
+    # Повторный запуск - в том же окне
+    again = dispatcher.start(SYMBOL, "good_bot")
+    assert again["ok"] is True
+    assert dispatcher.keeper.window(session, "good_bot") == (number, None)
+    assert dispatcher.scout.children(shell) == [again["pid"]]
 
 
+@needs_screen
 def test_stop_not_running(dispatcher):
-    assert dispatcher.stop("TSTSYM", "good_bot") == {"ok": False, "error": "bot not running"}
+    assert dispatcher.stop(SYMBOL, "good_bot") == {"ok": False, "error": "bot not running"}
 
 
-def test_start_crash_shows_stderr(dispatcher):
-    result = dispatcher.start("TSTSYM", "broken_bot")
+@needs_screen
+def test_start_crash_shows_screen(dispatcher):
+    result = dispatcher.start(SYMBOL, "broken_bot")
     assert result["ok"] is False
     assert result["error"] == "bot exited at start"
-    assert result["exit_code"] == 1
-    assert any("конфиг сломан" in line for line in result["stderr"])
+    text = "\n".join(result["screen_text"])
+    assert "ValueError: конфиг сломан" in text
+    assert "бот стартовал" in text
+    assert "\x1b" not in text and "\r" not in text
 
 
+@needs_screen
+def test_busy_window_refused(dispatcher):
+    session, _ = dispatcher.keeper.session(SESSION)
+    number, _ = dispatcher.keeper.window(session, "good_bot")
+    dispatcher.keeper.type(session, number, "sleep 30")
+    time.sleep(0.5)
+
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result == {"ok": False, "error": "screen window busy", "screen": f"{SESSION} / good_bot"}
+    assert dispatcher.scout.pids(f"{SYMBOL}/good_bot.yaml") == []
+
+
+@needs_screen
+def test_ambiguous_session_refused(dispatcher):
+    screen("-dmS", SESSION)
+    screen("-dmS", SESSION)
+    time.sleep(0.5)
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result["error"] == "screen session ambiguous"
+
+
+@needs_screen
 def test_stop_timeout_does_not_kill(dispatcher):
-    assert dispatcher.start("TSTSYM", "stubborn_bot")["ok"] is True
-    result = dispatcher.stop("TSTSYM", "stubborn_bot")
+    assert dispatcher.start(SYMBOL, "stubborn_bot")["ok"] is True
+    result = dispatcher.stop(SYMBOL, "stubborn_bot")
     assert result["ok"] is False
     assert result["error"] == "bot still running"
     # Не убит: решает человек
-    assert dispatcher.scout.pids("TSTSYM/stubborn_bot.yaml") == [result["pid"]]
+    assert dispatcher.scout.pids(f"{SYMBOL}/stubborn_bot.yaml") == [result["pid"]]
 
 
-def test_bot_survives_its_starter_session(dispatcher):
-    # Бот в своей сессии: Ctrl+C в терминале api_server до него не доходит
-    pid = dispatcher.start("TSTSYM", "good_bot")["pid"]
-    assert os.getsid(pid) == pid
-    assert os.getsid(pid) != os.getsid(0)
-
-
+@needs_screen
 def test_while_stopped(dispatcher):
-    assert dispatcher.while_stopped("TSTSYM", "good_bot", lambda: {"ok": True}) == {"ok": True}
-    dispatcher.start("TSTSYM", "good_bot")
-    assert dispatcher.while_stopped("TSTSYM", "good_bot", lambda: {"ok": True}) == {
+    assert dispatcher.while_stopped(SYMBOL, "good_bot", lambda: {"ok": True}) == {"ok": True}
+    dispatcher.start(SYMBOL, "good_bot")
+    assert dispatcher.while_stopped(SYMBOL, "good_bot", lambda: {"ok": True}) == {
         "ok": False,
         "error": "bot running",
     }
