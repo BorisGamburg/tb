@@ -8,6 +8,7 @@ import uvicorn
 from api_server.api_app import create_app
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
+from api_server.compensator import Compensator
 from api_server.config_shelf import ConfigShelf
 from api_server.courier import Courier
 from api_server.dispatcher import Dispatcher
@@ -16,6 +17,7 @@ from api_server.process_scout import ProcessScout
 from api_server.scribe import Scribe
 from api_server.screen_keeper import ScreenKeeper
 from api_server.spectator import Spectator
+from proxy_server.proxy_driver import ProxyDriver
 
 
 def parse_args() -> argparse.Namespace:
@@ -67,6 +69,8 @@ if __name__ == "__main__":
         logger=action_logger,
     )
     scribe = Scribe(config_dir=args.config_dir, backup_dir=args.backup_dir, logger=action_logger)
+    # Компенсационные ордера - через прокси, как у ботов
+    compensator = Compensator(proxy_driver=ProxyDriver(logger=action_logger), logger=action_logger)
 
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator), host="127.0.0.1", port=args.port)

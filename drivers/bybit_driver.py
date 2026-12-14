@@ -148,22 +148,27 @@ class BybitDriver:
             return None
         return result
 
-    def place_market_order(self, symbol, side, position_idx, qty):  
-        """Выставляет рыночный ордер."""
+    def place_market_order(self, symbol, side, position_idx, qty, orderLinkId=None):
+        """Выставляет рыночный ордер. orderLinkId - необязательная метка
+        ордера (её ставит Компенсатор); без неё ордер как раньше."""
         # Выставляем ордер
-        return self._place_market_order(symbol, side, position_idx, qty)
+        return self._place_market_order(symbol, side, position_idx, qty, orderLinkId)
     
-    def _place_market_order(self, symbol, side, position_idx, qty):
+    def _place_market_order(self, symbol, side, position_idx, qty, orderLinkId=None):
         """Выставляет рыночный ордер."""
         def call():
-            response: Any = self.http_client.place_order(
-                category="linear",
-                symbol=symbol,
-                side=side,
-                orderType="Market",
-                qty=str(qty),
-                positionIdx=position_idx
-            )
+            params = {
+                "category": "linear",
+                "symbol": symbol,
+                "side": side,
+                "orderType": "Market",
+                "qty": str(qty),
+                "positionIdx": position_idx,
+            }
+            if orderLinkId:
+                params["orderLinkId"] = orderLinkId
+
+            response: Any = self.http_client.place_order(**params)
 
             if response["retCode"] != 0:
                 raise Exception(f"Не удалось выставить рыночный ордер: {response['retMsg']}")
