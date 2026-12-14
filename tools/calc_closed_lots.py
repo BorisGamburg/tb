@@ -15,6 +15,11 @@
   * исполнение в противоположную сторону - закрытие. Оно гасит лоты из буфера:
       - шорт-лоты: сначала с самой ВЫСОКОЙ ценой входа;
       - лонг-лоты: сначала с самой НИЗКОЙ ценой входа (зеркально);
+    это ближние к цене лоты - так закрывают свои уровни боты;
+  * компенсационное закрытие (ордер с orderLinkId, начинающимся с
+    COMP_LINK_PREFIX, его выставляет Компенсатор) гасит наоборот ДАЛЬНИЕ лоты:
+      - шорт-лоты: сначала с самой НИЗКОЙ ценой входа;
+      - лонг-лоты: сначала с самой ВЫСОКОЙ ценой входа;
     лот закрыт полностью - убираем, частично - уменьшаем остаток,
     если закрытие больше лота - переходим к следующему лоту;
   * если после гашения всех лотов у закрытия остался остаток (разворот
@@ -79,6 +84,9 @@ BOT_CLOSED_TABLE = "bot_closed_lots"
 BOT_ORDERS_TABLE = "bot_orders"
 OPEN_TABLE = "open_lots"
 TRADE_TYPES = ("Trade", "AdlTrade", "BustTrade")
+# Метка компенсационных закрытий (orderLinkId ордера Компенсатора): такое
+# закрытие гасит дальние лоты, а не ближние.
+COMP_LINK_PREFIX = "comp-"
 BYBIT_API = os.environ.get("BYBIT_API_URL", "https://api.bybit.com")
 
 # Hedge-режим: шорт и лонг - две независимые позиции, считаются раздельно.
@@ -122,7 +130,11 @@ def parse_since(value: str) -> datetime:
 
 def match_lots(execs, direction=None):
     """execs: итерируемое dict-ов-исполнений (по возрастанию времени) с ключами
-    exec_id, exec_time, side ('Buy'/'Sell'), price, qty, fee (Decimal).
+    exec_id, exec_time, side ('Buy'/'Sell'), price, qty, fee (Decimal),
+    необязательный link (orderLinkId ордера).
+
+    Закрытие гасит ближние лоты (наверху кучи). Компенсационное закрытие
+    (link начинается с COMP_LINK_PREFIX) гасит дальние лоты.
 
     direction ("Short"/"Long") - строгий режим одной позиции (--bot):
     закрытие (сторона close_side) без открытого лота -> OrphanCloseError.
@@ -142,6 +154,7 @@ def match_lots(execs, direction=None):
             continue
         is_buy = e["side"] == "Buy"
         opposite = shorts if is_buy else longs   # Buy закрывает шорты, Sell - лонги
+        is_comp = is_comp_close(e)
         remaining = qty
         had_opposite = bool(opposite)
 
@@ -153,7 +166,8 @@ def match_lots(execs, direction=None):
                 f"сторона={e['side']}, объём={qty}")
 
         while remaining > 0 and opposite:
-            lot = opposite[0][2]
+            item = pick_far_lot(opposite) if is_comp else opposite[0]
+            lot = item[2]
             m = min(remaining, lot["qty"])
 
             open_fee = lot["fee"] * m / lot["qty"]
@@ -186,7 +200,11 @@ def match_lots(execs, direction=None):
             })
 
             if lot["qty"] == 0:
-                heapq.heappop(opposite)
+                if is_comp:
+                    opposite.remove(item)
+                    heapq.heapify(opposite)
+                else:
+                    heapq.heappop(opposite)
 
         if remaining > 0 and had_opposite:
             # закрытие больше всей противоположной позиции - разворот
@@ -213,6 +231,21 @@ def match_lots(execs, direction=None):
     return closed_lots, open_lots
 
 
+def is_comp_close(e) -> bool:
+    """Исполнение ордера Компенсатора (по метке orderLinkId)."""
+    return (e.get("link") or "").startswith(COMP_LINK_PREFIX)
+
+
+def pick_far_lot(heap):
+    """Дальний лот кучи - с наибольшим ключом.
+
+    Куча шортов: ключ (-price, seq) -> наибольший у самой низкой цены.
+    Куча лонгов: ключ (price, seq)  -> наибольший у самой высокой цены.
+    При равной цене - более поздний лот (seq больше).
+    """
+    return max(heap, key=lambda x: (x[0], x[1]))
+
+
 def unrealized_pnl(lot, price):
     """Нереализованный PnL открытого лота по цене price (без учёта комиссии)."""
     if lot["side"] == "Short":
@@ -235,7 +268,7 @@ def load_execs(dsn, table, symbol, direction, since, bots=None):
         # Только исполнения ордеров этих ботов; bot - кто выставил ордер
         query = sql.SQL(
             "SELECT e.exec_id, e.exec_time, e.side, e.exec_price, e.exec_qty, "
-            "e.exec_fee, o.bot "
+            "e.exec_fee, o.bot, e.order_link_id "
             "FROM {} e JOIN {} o ON o.order_id = e.order_id "
             "WHERE e.symbol = %s AND e.exec_type IN %s AND e.exec_time >= %s "
             "AND o.bot = ANY(%s) "
@@ -248,7 +281,7 @@ def load_execs(dsn, table, symbol, direction, since, bots=None):
     else:
         query = sql.SQL(
             "SELECT exec_id, exec_time, side, exec_price, exec_qty, exec_fee, "
-            "NULL "
+            "NULL, order_link_id "
             "FROM {} WHERE symbol = %s AND exec_type IN %s AND exec_time >= %s "
             "AND ((side = %s AND coalesce(closed_size, 0) = 0) "
             "  OR (side = %s AND coalesce(closed_size, 0) > 0)) "
@@ -266,7 +299,8 @@ def load_execs(dsn, table, symbol, direction, since, bots=None):
 
     return [
         {"exec_id": r[0], "exec_time": r[1], "side": r[2],
-         "price": D(r[3]), "qty": D(r[4]), "fee": D(r[5] or 0), "bot": r[6]}
+         "price": D(r[3]), "qty": D(r[4]), "fee": D(r[5] or 0), "bot": r[6],
+         "link": r[7]}
         for r in rows
     ]
 
@@ -734,6 +768,44 @@ def selftest():
     assert sum(c["gross_pnl"] for c in closed_lots) == D(20) + D("2.5")
     assert sorted((l["qty"], l["price"]) for l in left) == [
         (D("0.5"), D(105)), (D(1), D(100))]
+
+    # компенсация шорта: лоты 1@100, 2@110, 1@105; Buy 2.5@120 с меткой comp-
+    # гасит дальние: 1@100, 1@105, 0.5@110
+    comp = ex(4, "Buy", 120, "2.5")
+    comp["link"] = COMP_LINK_PREFIX + "1"
+    closed_lots, left = match_lots([
+        ex(1, "Sell", 100, 1), ex(2, "Sell", 110, 2), ex(3, "Sell", 105, 1),
+        comp,
+    ])
+    assert [(c["qty"], c["open_price"]) for c in closed_lots] == [
+        (D(1), D(100)), (D(1), D(105)), (D("0.5"), D(110))]
+    assert [(l["qty"], l["price"]) for l in left] == [(D("1.5"), D(110))]
+
+    # после компенсации обычное закрытие снова гасит ближний лот
+    closed_lots, left = match_lots([
+        ex(1, "Sell", 100, 1), ex(2, "Sell", 110, 1), ex(3, "Sell", 120, 1),
+        comp, ex(5, "Sell", 125, 1), ex(6, "Buy", 115, 1),
+    ])
+    # comp гасит 1@100, 1@110, 0.5@120; обычный Buy - ближний 1@125
+    assert [(c["qty"], c["open_price"]) for c in closed_lots] == [
+        (D(1), D(100)), (D(1), D(110)), (D("0.5"), D(120)), (D(1), D(125))]
+    assert [(l["qty"], l["price"]) for l in left] == [(D("0.5"), D(120))]
+
+    # компенсация лонга: лоты 1@100, 1@120, 1@110; Sell 1.5@90 comp- гасит
+    # дальние: 1@120, 0.5@110; обычная метка (не comp-) - ближние
+    comp = ex(4, "Sell", 90, "1.5")
+    comp["link"] = COMP_LINK_PREFIX + "2"
+    closed_lots, left = match_lots([
+        ex(1, "Buy", 100, 1), ex(2, "Buy", 120, 1), ex(3, "Buy", 110, 1), comp,
+    ])
+    assert [(c["qty"], c["open_price"]) for c in closed_lots] == [
+        (D(1), D(120)), (D("0.5"), D(110))]
+    assert sorted((l["qty"], l["price"]) for l in left) == [
+        (D("0.5"), D(110)), (D(1), D(100))]
+    plain = ex(4, "Sell", 90, 1)
+    plain["link"] = "grid-123"
+    closed_lots, _ = match_lots([ex(1, "Buy", 100, 1), ex(2, "Buy", 120, 1), plain])
+    assert closed_lots[0]["open_price"] == D(100)
 
     # разворот: лонг-лот 1@100, Sell 3@110 -> исключение
     try:
