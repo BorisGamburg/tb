@@ -231,7 +231,7 @@ def setup_logger(
     file_handler.setFormatter(
         logging.Formatter(
             "%(asctime)s | %(levelname)-8s | %(message)s",
-            "%d %H:%M:%S",
+            "%Y-%m-%d %H:%M:%S",
         )
     )
 
