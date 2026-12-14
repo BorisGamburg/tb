@@ -95,9 +95,9 @@ class Dispatcher:
         if problem:
             return self._refuse(config, "start", problem, place)
 
-        shell = self.keeper.shell(session, window)
-        if shell is None:
-            return self._refuse(config, "start", "screen window has no shell", place)
+        shell, problem = self.keeper.shell(session, bot)
+        if problem:
+            return self._refuse(config, "start", problem, place)
         if self.keeper.busy(shell):
             # Там что-то выполняется - напечатанное ушло бы в чужую программу
             return self._refuse(config, "start", "screen window busy", place)

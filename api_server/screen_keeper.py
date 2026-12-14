@@ -10,6 +10,12 @@ APPEAR_WAIT_SEC = 3
 POLL_SEC = 0.1
 COMMAND_TIMEOUT_SEC = 5
 
+# Метка в окружении bash окна, которое открыл сервер: имя окна (бота).
+# Номер окна (WINDOW) для поиска не годится: окно, открытое командой screen
+# из другого окна, наследует его WINDOW, и у разных окон он бывает одинаковый
+MARK = "TB_BOT_WINDOW"
+SHELL = "/bin/bash"
+
 # Строка списка "screen -ls": "\t3645036.aria\t(10/23/2026 05:01:05 PM)\t(Detached)"
 SESSION_LINE = re.compile(r"^\s+(\d+)\.(\S+)\s")
 
@@ -22,7 +28,8 @@ TERMINAL_CODES = re.compile(
 class ScreenKeeper:
     """
     Смотритель screen: находит и создает сессии и окна screen, печатает
-    команду в bash окна, записывает вывод окна. Окно ищется по имени (title).
+    команду в bash окна, записывает вывод окна. Окно ищется по имени (title),
+    его bash - по метке TB_BOT_WINDOW=<имя окна> в окружении.
     Ожидаемые ситуации - через код возврата: (результат, None) или (None, "проблема").
     """
 
@@ -43,27 +50,37 @@ class ScreenKeeper:
             return None, "screen session ambiguous"
         return found[0], None
 
-    # Номер окна с этим именем, если нет - создается
+    # Номер окна с этим именем, если нет - создается: bash с меткой имени окна
     def window(self, session: str, title: str) -> tuple[int | None, str | None]:
+        if self._window_count(session, title) >= 2:
+            # В какое из одноименных окон печатать - решает человек
+            return None, "screen window ambiguous"
         number = self._window_number(session, title)
         if number is None:
-            self._run("-S", session, "-X", "screen", "-t", title)
+            # env кладет метку и заменяет себя на bash: у bash тот же pid и метка в окружении
+            self._run("-S", session, "-X", "screen", "-t", title, "env", f"{MARK}={title}", SHELL)
             number = self._wait(lambda: self._window_number(session, title))
             if number is None:
                 return None, "screen window not created"
         return number, None
 
-    # Процесс оболочки (bash) окна: потомок сервера screen с WINDOW=номер
-    def shell(self, session: str, number: int) -> int | None:
+    # Процесс оболочки (bash) окна: потомок сервера screen с меткой имени окна.
+    # Окно с таким именем открыто не сервером (метки нет) - отказ: печатать некуда
+    def shell(self, session: str, title: str) -> tuple[int | None, str | None]:
         server_pid = int(session.split(".", 1)[0])
 
-        def find() -> int | None:
-            for pid in self.scout.children(server_pid):
-                if self.scout.environ(pid).get("WINDOW") == str(number):
-                    return pid
-            return None
+        def find() -> list[int]:
+            return [
+                pid for pid in self.scout.children(server_pid)
+                if self.scout.environ(pid).get(MARK) == title
+            ]
 
-        return self._wait(find)
+        found = self._wait(find)
+        if not found:
+            return None, "screen window not ours"
+        if len(found) >= 2:
+            return None, "screen window ambiguous"
+        return found[0], None
 
     # В окне что-то выполняется: у оболочки есть потомки
     def busy(self, shell_pid: int) -> bool:
@@ -118,6 +135,11 @@ class ScreenKeeper:
             return None
         return int(match.group(1))
 
+    def _window_count(self, session: str, title: str) -> int:
+        # Ответ: "0*$ aria_pyr_max_sell  2$ grid_mtf_sell_2  3-$ hedge_3"
+        output = self._run("-S", session, "-Q", "windows").stdout
+        return len(re.findall(r"(?:^|  )\d+\S*\s" + re.escape(title) + r"(?=  |$)", output.strip()))
+
     def _run(self, *args: str) -> subprocess.CompletedProcess:
         # Без STY/WINDOW api_server: команды адресуются только через -S
         env = {k: v for k, v in os.environ.items() if k not in ("STY", "WINDOW")}
@@ -135,6 +157,7 @@ class ScreenKeeper:
         deadline = time.monotonic() + APPEAR_WAIT_SEC
         while True:
             result = probe()
-            if result or time.monotonic() >= deadline:
+            # Окно номер 0 - тоже находка
+            if result or result == 0 or time.monotonic() >= deadline:
                 return result
             time.sleep(POLL_SEC)

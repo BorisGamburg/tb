@@ -127,7 +127,7 @@ def test_start_in_screen_then_stop(dispatcher, tmp_path):
     # Бот - потомок bash в окне good_bot сессии tstsym, как запущенный руками
     session, _ = dispatcher.keeper.session(SESSION)
     number, _ = dispatcher.keeper.window(session, "good_bot")
-    shell = dispatcher.keeper.shell(session, number)
+    shell, _ = dispatcher.keeper.shell(session, "good_bot")
     assert dispatcher.scout.children(shell) == [result["pid"]]
 
     # Второй запуск - отказ, дубля нет
@@ -140,7 +140,7 @@ def test_start_in_screen_then_stop(dispatcher, tmp_path):
     )
     assert "состояние сохранено" in output
     assert dispatcher.scout.pids(config) == []
-    assert dispatcher.keeper.shell(session, number) == shell
+    assert dispatcher.keeper.shell(session, "good_bot") == (shell, None)
     assert not (tmp_path / "log" / SYMBOL / "good_bot.start.txt").exists()
 
     # Повторный запуск - в том же окне
@@ -175,6 +175,57 @@ def test_busy_window_refused(dispatcher):
 
     result = dispatcher.start(SYMBOL, "good_bot")
     assert result == {"ok": False, "error": "screen window busy", "screen": f"{SESSION} / good_bot"}
+    assert dispatcher.scout.pids(f"{SYMBOL}/good_bot.yaml") == []
+
+
+def window_shells(session: str) -> dict[str, str]:
+    # pid bash окон сессии -> WINDOW в его окружении
+    scout = ProcessScout()
+    server_pid = int(session.split(".", 1)[0])
+    return {pid: scout.environ(pid).get("WINDOW") for pid in scout.children(server_pid)}
+
+
+@needs_screen
+def test_same_window_variable_in_all_windows(dispatcher):
+    # Как на сервере: окна, открытые командой screen из окна 0, наследуют WINDOW=0.
+    # Занятое чужое окно с тем же WINDOW не должно мешать запуску в окне бота
+    session, _ = dispatcher.keeper.session(SESSION)
+    screen("-S", session, "-X", "screen", "-t", "hedge_3", "env", "WINDOW=0", "/bin/bash")
+    time.sleep(0.5)
+    screen("-S", session, "-p", "hedge_3", "-X", "stuff", "sleep 30\n")
+    screen("-S", session, "-X", "screen", "-t", "good_bot", "env", "WINDOW=0", "TB_BOT_WINDOW=good_bot", "/bin/bash")
+    time.sleep(0.5)
+    assert set(window_shells(session).values()) == {"0"}
+
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result["ok"] is True, result
+    shell, _ = dispatcher.keeper.shell(session, "good_bot")
+    assert dispatcher.scout.children(shell) == [result["pid"]]
+
+
+@needs_screen
+def test_foreign_window_refused(dispatcher):
+    # Окно с именем бота открыто руками (без метки): сервер в него не печатает
+    session, _ = dispatcher.keeper.session(SESSION)
+    screen("-S", session, "-X", "screen", "-t", "good_bot")
+    time.sleep(0.5)
+
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result == {"ok": False, "error": "screen window not ours", "screen": f"{SESSION} / good_bot"}
+    assert dispatcher.scout.pids(f"{SYMBOL}/good_bot.yaml") == []
+    number, _ = dispatcher.keeper.window(session, "good_bot")
+    assert number is not None
+
+
+@needs_screen
+def test_two_windows_same_title_refused(dispatcher):
+    session, _ = dispatcher.keeper.session(SESSION)
+    for _ in range(2):
+        screen("-S", session, "-X", "screen", "-t", "good_bot", "env", "TB_BOT_WINDOW=good_bot", "/bin/bash")
+    time.sleep(0.5)
+
+    result = dispatcher.start(SYMBOL, "good_bot")
+    assert result == {"ok": False, "error": "screen window ambiguous", "screen": f"{SESSION} / good_bot"}
     assert dispatcher.scout.pids(f"{SYMBOL}/good_bot.yaml") == []
 
 
