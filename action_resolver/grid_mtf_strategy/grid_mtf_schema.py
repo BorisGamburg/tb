@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Dict, Literal
 
 from action_processor.state.stack_schema import StackData
@@ -10,7 +10,7 @@ class GridMTFTemplate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    entry_tf_ha_rsi: AllowedTimeframes
+    entry_tf: AllowedTimeframes  # ТФ входа: RSI, сигнал отката и его ATR
     entry_tf_threshold_rsi: float
     entry_bb_rearm_rsi_htf: AllowedTimeframes
     rearm_rsi_htf_threshold: float
@@ -34,6 +34,8 @@ class GridMTFSchema(BaseModel):
     sleep_interval: int  # Интервал сна в секундах
     exit_guard_enabled: bool
     merge_threshold_pct: Pct
+    # Вход по откату: откат от ближайшей вершины на k * ATR(ТФ входа)
+    pullback_atr_mult: float = Field(gt=0)
 
     # Уведомления в Telegram об открытии/закрытии ордеров (опционально)
     order_notifications_enabled: bool = False

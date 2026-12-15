@@ -48,7 +48,7 @@ class StatusLine:
 
         text.append("\nENTRY")
 
-        self.append_ha_part(entry_check_result, text)
+        self.append_pullback_part(entry_check_result, text)
 
         self.append_rsi_part(entry_check_result, text)
 
@@ -60,28 +60,22 @@ class StatusLine:
         text,
     ):
         text.append(" | DIST: ", style="cyan")
-        if check_result is not None:
-            distance = check_result.distance_check_result.details
+        if check_result is None:
+            text.append("N/A", style="dim")
+            return text
 
-            if distance.threshold is not None:
-                text.append(
-                    f"{distance.threshold:.7f}"
-                )
+        distance = check_result.distance_check_result.details
+        if distance.threshold is None:
+            text.append("N/A", style="dim")
+            return text
 
-                self._append_status_circle(
-                    text,
-                    check_result.distance_check_result.ok,
-                )
-            else:
-                text.append(
-                    "N/A",
-                    style="dim",
-                )
-        else:
-            text.append(
-                "N/A",
-                style="dim",
-            )
+        # пик за порогом дистанции, цена не ближе минимума к уровню
+        text.append(f"peak>{distance.threshold:.7f}" if self.side == "Sell"
+                    else f"trough<{distance.threshold:.7f}")
+        self._append_status_circle(text, bool(distance.rise_ok))
+        text.append(f"price>{distance.min_threshold:.7f}" if self.side == "Sell"
+                    else f"price<{distance.min_threshold:.7f}")
+        self._append_status_circle(text, bool(distance.min_ok))
 
         return text
 
@@ -123,28 +117,33 @@ class StatusLine:
                 style="dim",
             )
 
-    def append_ha_part(
+    def append_pullback_part(
         self,
         entry_check_result,
         text,
     ):
-        text.append(" | HA: ", style="cyan")
-        if entry_check_result is not None:
-            ha = entry_check_result.ha_revers_result.details
-            sign = "<" if ha.side == "Sell" else ">"
-            text.append(
-                f"({ha.tf}m) [{ha.price:.7f}{sign}{ha.level:.7f}]"
-            )
+        text.append(" | PULLBACK: ", style="cyan")
+        if entry_check_result is None:
+            text.append("N/A", style="dim")
+            return
 
-            self._append_status_circle(
-                text,
-                entry_check_result.ha_revers_result.ok,
-            )
-        else:
-            text.append(
-                "N/A",
-                style="dim",
-            )
+        res = entry_check_result.pullback_result
+        tf = entry_check_result.pullback_tf
+        if res.peak is None:
+            text.append(f"({tf}m) {res.reason or 'N/A'}", style="dim")
+            self._append_status_circle(text, False)
+            return
+
+        # Sell: пик - вершина, ворота - Low последней закрытой; Buy зеркально
+        peak_name = "peak" if self.side == "Sell" else "trough"
+        bound_name = "low" if self.side == "Sell" else "high"
+        text.append(
+            f"({tf}m) {peak_name}={res.peak:.7f}(-{res.peak_index}) "
+            f"trail={res.trigger:.7f} {bound_name}={res.prev_low:.7f}"
+        )
+        if res.by:
+            text.append(f" [{res.by}]")
+        self._append_status_circle(text, res.ok)
 
     def _build_exit_status(
         self,

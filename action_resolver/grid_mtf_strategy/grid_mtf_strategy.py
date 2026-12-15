@@ -142,6 +142,7 @@ class GridMTFStrategy(BaseStrategy):
             f"Min profit: {data.min_profit_pct}\n"
             f"Max profit BB: {data.max_profit_bb_pct}%\n"
             f"Merge threshold: {data.merge_threshold_pct}%\n"       
+            f"Pullback: {data.pullback_atr_mult} ATR (вход по откату)\n"
             f"Exit Guard Enabled: {data.exit_guard_enabled}\n"                 
             f"Sleep interval: {data.sleep_interval}\n"
         )

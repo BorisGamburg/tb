@@ -65,7 +65,7 @@ class EntryMng:
             symbol=self.state_store.data.symbol,
             side=self.state_store.data.side,
             qty=self._get_entry_qty(),
-            reason="ha_reversal",
+            reason=f"pullback_{result.pullback_result.by}",
             details=ActionDetails(
                 entry_check=result,
             ),
@@ -82,7 +82,7 @@ class EntryMng:
         entry_check_result = self.entry_checker.check()
 
         entry_allowed = entry_check_result.entry_allowed
-        ha_ok = entry_check_result.ha_revers_result.ok
+        pullback_ok = entry_check_result.pullback_result.ok
         rsi_ok = entry_check_result.rsi_check_result.ok
         distance_ok = entry_check_result.distance_check_result.ok
 
@@ -90,7 +90,7 @@ class EntryMng:
             raise RuntimeError("Notifier is not initialized")
 
         self.app_ctx.notifier.log_distance_blocked(
-            ha_ok,
+            pullback_ok,
             rsi_ok,
             distance_ok,
         )
