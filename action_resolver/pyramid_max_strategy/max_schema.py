@@ -40,6 +40,11 @@ class MaxSchema(BaseModel):
     # расширений), новая Base - ATR(ТФ ступени Base)
     step_atr_mult: float = Field(gt=0)
 
+    # Разворот на ТФ расширений (закрытие и вердикт): откат от ближайшей
+    # вершины на pullback_atr_mult * ATR(ТФ расширений) ИЛИ пробой Low
+    # последней закрытой свечи (common/pullback_signal)
+    pullback_atr_mult: float = Field(gt=0)
+
     # --- Аварийная защита от ликвидации ---
     # Максимальная стоимость стека (qty * цена), % от баланса.
     max_stack_pct_of_balance: Pct

@@ -1,7 +1,9 @@
 """Выходы pyramid_max: разворот на ТФ расширений (вердикт стеночки) и
 финальная свёртка.
 
-- Разворот вниз на ТФ расширений закрывает все уровни в плюсе, кроме
+- Разворот вниз на ТФ расширений (откат PullbackSignal: от ближайшей
+  вершины на pullback_atr_mult * ATR или пробой Low последней закрытой
+  свечи) закрывает все уровни в плюсе, кроме
   самого прибыльного (Base). Если есть якорь - вердикт: якорь был в плюсе
   -> удача (лесенка расширений вниз), в минусе -> неудача (вверх); якорь
   снимается. Лесенка Base не меняется.
@@ -13,6 +15,7 @@
 from math import floor
 
 from action_resolver.resolve_result import ResolveResult
+from common.pullback_signal import PullbackSignal
 from action_resolver.pyramid_2_strategy.pyr_ha_breakout_signal import (
     HAReversalSignal,
 )
@@ -163,8 +166,8 @@ class MaxProfitCloser:
 
 
 class MaxExtensionReversal:
-    """Пробой HA против позиции на ТФ расширений (зеркально пробою входа
-    из pyramid_2): закрыть уровни в плюсе кроме Base и вынести вердикт
+    """Откат против позиции на ТФ расширений (PullbackSignal; лонг - вниз,
+    шорт - вверх): закрыть уровни в плюсе кроме Base и вынести вердикт
     стеночке.
 
     Вердикт выносится по состоянию якоря до закрытия и только когда
@@ -177,13 +180,13 @@ class MaxExtensionReversal:
         self.app_ctx = app_ctx
         self.market = market
         self.closer = closer
-        self.signal = HAReversalSignal(
-            proxy_driver=app_ctx.proxy_driver,
-            symbol=state_store.data.symbol,
-        )
+        self.signal = PullbackSignal(proxy_driver=app_ctx.proxy_driver)
+        # последний результат сигнала - для строки статуса
+        self.last_result = None
 
     def process(self, close_price: float) -> ResolveResult | None:
         data = self.state_store.data
+        self.last_result = None
         anchor = self.market.get_anchor_level()
         levels = self.closer.get_levels_except_best(close_price)
 
@@ -192,12 +195,18 @@ class MaxExtensionReversal:
             return None
 
         tf = self.market.get_extension_tf()
-        result = self.signal.is_entry(
+        result = self.signal.check(
+            symbol=data.symbol,
             tf=tf,
-            side=get_inverse_side(data.side),
+            direction="down" if data.side == "Buy" else "up",
+            atr_mult=data.pullback_atr_mult,
             price=close_price,
         )
+        self.last_result = result
         if not result.ok:
+            if result.reason:
+                self.app_ctx.logger.warning(
+                    f"[EXT PULLBACK] нет данных: {result.reason}")
             return None
 
         anchor_in_profit = (
@@ -209,8 +218,10 @@ class MaxExtensionReversal:
         )
 
         self.app_ctx.logger.info(
-            f"[EXT REVERSAL] price={close_price} | tf={tf} "
-            f"| ha_level={result.details.level} | close={len(levels)} "
+            f"[EXT PULLBACK] price={close_price} | tf={tf} | by={result.by} "
+            f"| peak={result.peak} (-{result.peak_index}) "
+            f"| trigger={result.trigger} | bound={result.prev_low} "
+            f"| close={len(levels)} "
             f"| anchor={data.anchor_price} "
             f"({'in profit' if anchor_in_profit else 'none' if anchor is None else 'in loss'}) "
             f"| stack={len(data.stack.entries)}"
@@ -227,7 +238,7 @@ class MaxExtensionReversal:
             if not all_closed:
                 return close_result
 
-        status = close_result.status if close_result else "EXT REVERSAL"
+        status = close_result.status if close_result else "EXT PULLBACK"
         if anchor is not None:
             data.anchor_price = None
             self.market.move_extension_ladder(success=anchor_in_profit)

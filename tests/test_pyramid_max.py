@@ -66,6 +66,10 @@ def down(level):
     }
 
 
+def candle(high, low):
+    return {"open": high, "high": high, "low": low, "close": high, "start": 0}
+
+
 BASE_TFS = ("15", "60", "240")
 EXT_TFS = ("1", "3", "5")
 
@@ -74,6 +78,11 @@ class FakeProxy:
     def __init__(self):
         self.bid, self.ask = 100.49, 100.51
         self.ha = {tf: QUIET for tf in BASE_TFS + EXT_TFS}
+        # откат (PullbackSignal) на ТФ расширений: tf -> Low последней
+        # закрытой свечи (цена ниже -> сигнал), None - тихо
+        self.pull = {tf: None for tf in EXT_TFS}
+        # готовые свечи для ТФ (перекрывают pull)
+        self.candles = {}
         self.bb = {"lower": 95.0, "upper": 115.0, "mid": 105.0}
         self.balance = 10_000.0
 
@@ -93,7 +102,18 @@ class FakeProxy:
         return self.ha[tf]
 
     def get_atr_ohlc(self, symbol, tf, length=14):
-        return {"candles": [], "atr": [ATR, ATR, 0.0]}
+        if tf in self.candles:
+            return {"candles": self.candles[tf], "atr": [ATR, ATR, 0.0]}
+        level = self.pull.get(tf)
+        if level is None:
+            # тихо: живая свеча - вершина у цены, Low закрытой далеко внизу
+            candles = [candle(self.bid, self.bid - 50.0),
+                       candle(self.bid + 0.01, self.bid - 0.01)]
+        else:
+            # Low последней закрытой = level: цена ниже -> пробой минимума
+            candles = [candle(level + 0.2, level),
+                       candle(level + 0.1, min(self.bid, level) - 0.01)]
+        return {"candles": candles, "atr": [ATR, ATR, 0.0]}
 
     def get_bb_ohlc(self, symbol, tf):
         return {"bb": [{"high": self.bb["upper"], "low": self.bb["lower"],
@@ -154,6 +174,7 @@ CONFIG = {
     ]},
     "extension_qty_pct": "0.5%",
     "step_atr_mult": 2.0,
+    "pullback_atr_mult": 1.0,
     "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "order_notifications_enabled": False,
     "pyramid_front_price": None,
@@ -475,7 +496,7 @@ def test_verdict_success_closes_all_but_base_and_steps_down(bot):
     anchored(bot)
     bot.data.extension_ladder.index = 1                # ТФ расширений 3
     bot.proxy.set_price(105.5)
-    bot.proxy.ha["3"] = down(106.0)
+    bot.proxy.pull["3"] = 106.0
 
     res = bot.strategy.resolve()
 
@@ -489,7 +510,7 @@ def test_verdict_success_closes_all_but_base_and_steps_down(bot):
 def test_verdict_fail_keeps_anchor_level_and_steps_up(bot):
     anchored(bot)
     bot.proxy.set_price(102.5)                         # якорь и 105.11 в минусе
-    bot.proxy.ha["1"] = down(103.0)
+    bot.proxy.pull["1"] = 103.0
 
     res = bot.strategy.resolve()
 
@@ -513,7 +534,7 @@ def test_verdict_fail_still_closes_lower_levels_in_profit(bot):
     bot.proxy.ha["1"] = QUIET
 
     bot.proxy.set_price(104.0)
-    bot.proxy.ha["1"] = down(104.5)
+    bot.proxy.pull["1"] = 104.5
     res = bot.strategy.resolve()
 
     assert "FAIL" in res.status
@@ -525,7 +546,7 @@ def test_reversal_without_anchor_closes_but_keeps_ladder(bot):
     start_stack(bot)
     build(bot, 102.6, 104.7)                           # без якоря
     bot.proxy.set_price(105.0)                         # 104.71 в плюсе
-    bot.proxy.ha["1"] = down(105.5)
+    bot.proxy.pull["1"] = 105.5
 
     res = bot.strategy.resolve()
 
@@ -538,7 +559,7 @@ def test_reversal_without_anchor_closes_but_keeps_ladder(bot):
 def test_reversal_with_nothing_to_close_and_no_anchor_does_nothing(bot):
     start_stack(bot)
     bot.proxy.set_price(101.0)
-    bot.proxy.ha["1"] = down(102.0)
+    bot.proxy.pull["1"] = 102.0
 
     bot.strategy.resolve()
 
@@ -550,7 +571,7 @@ def test_extension_ladder_clamped_at_ends(bot):
     anchored(bot)
     bot.data.extension_ladder.index = 2                # последняя ступень (5)
     bot.proxy.set_price(102.5)
-    bot.proxy.ha["5"] = down(103.0)
+    bot.proxy.pull["5"] = 103.0
 
     bot.strategy.resolve()
 
@@ -561,7 +582,7 @@ def test_extension_ladder_clamped_at_ends(bot):
 def test_after_verdict_new_anchor_on_new_ext_tf(bot):
     anchored(bot)
     bot.proxy.set_price(102.5)
-    bot.proxy.ha["1"] = down(103.0)
+    bot.proxy.pull["1"] = 103.0
     bot.strategy.resolve()                             # FAIL -> ТФ 3
     bot.proxy.ha["1"] = QUIET
 
@@ -641,3 +662,35 @@ def test_state_saved_to_yaml(bot):
     assert saved["anchor_price"] == pytest.approx(103.01)
     assert saved["extension_ladder"]["index"] == 0
     assert saved["tf_ladder"]["steps"][0]["base_qty_pct"] == "1.0%"
+
+
+# ------------------------------------------------- Откат (PullbackSignal)
+
+def test_pullback_atr_mult_required():
+    cfg = copy.deepcopy(CONFIG)
+    del cfg["pullback_atr_mult"]
+    with pytest.raises(ValidationError):
+        MaxSchema.model_validate(cfg)
+
+
+def test_ext_pullback_by_peak_without_low_break(bot):
+    """Выстрел до 107, откат на 1 ATR (до 105.9) без пробоя Low прошлой
+    свечи: расширения в плюсе закрываются (вердикта нет - якоря нет)."""
+    start_stack(bot)
+    build(bot, 102.6, 104.7)                           # 102.61, 104.71
+    bot.proxy.set_price(105.9)
+    bot.proxy.candles["1"] = [candle(104.0, 103.0), candle(107.0, 105.0),
+                              candle(106.5, 105.85)]   # Low закрытой 105 < цены
+    bot.strategy.resolve()
+
+    assert prices(bot) == [100.51]
+    pull = bot.strategy.ext_reversal.last_result
+    assert pull.by == "peak" and pull.peak == 107.0 and pull.peak_index == 1
+
+
+def test_status_line_shows_peak_and_trail(bot):
+    start_stack(bot)
+    build(bot, 102.6)
+    bot.proxy.set_price(103.0)                         # 102.61 в плюсе, тихо
+    res = bot.strategy.resolve()
+    assert "PEAK:" in res.status and "TRAIL AT:" in res.status and "LOW:" in res.status

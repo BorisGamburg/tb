@@ -118,12 +118,13 @@ class PyramidMaxStrategy(BaseStrategy):
             extension_open=self.extension_open,
             get_qty=self.get_extension_qty,
         )
+        self.ext_reversal = MaxExtensionReversal(
+            state_store, app_ctx, self.market, self.closer
+        )
         self.profit_mode = MaxProfitMode(
             state_store=state_store,
             app_ctx=app_ctx,
-            ext_reversal=MaxExtensionReversal(
-                state_store, app_ctx, self.market, self.closer
-            ),
+            ext_reversal=self.ext_reversal,
             final_exit=MaxFinalExit(state_store, app_ctx, self.closer),
             anchor_open=self.anchor_open,
             extension_open=self.extension_open,
@@ -297,6 +298,14 @@ class PyramidMaxStrategy(BaseStrategy):
             target = self.extension_open.get_target_price()
             if target is not None:
                 status += f"NEXT: {target:.6f} | "
+            # где сработает разворот расширений (откат)
+            pull = self.ext_reversal.last_result
+            if pull is not None and pull.peak is not None:
+                bound = "LOW" if data.side == "Buy" else "HIGH"
+                status += (
+                    f"PEAK: {pull.peak:.6f} (-{pull.peak_index}) | "
+                    f"TRAIL AT: {pull.trigger:.6f} | {bound}: {pull.prev_low:.6f} | "
+                )
 
         return (status + mode_status).rstrip(" |")
 
@@ -322,6 +331,8 @@ class PyramidMaxStrategy(BaseStrategy):
             f"Extension qty: {data.extension_qty_pct}% of balance\n"
             f"Step: {data.step_atr_mult} ATR (якорь и расширения: ТФ "
             f"расширений, новая Base: её ТФ)\n"
+            f"Pullback: {data.pullback_atr_mult} ATR (разворот расширений: "
+            f"откат от вершины или пробой Low/High)\n"
             f"Max stack: {data.max_stack_pct_of_balance}% of balance\n"
             f"Front: {data.pyramid_front_price} | Anchor: {data.anchor_price}\n"
             f"Sleep interval: {data.sleep_interval}\n"
