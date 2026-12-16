@@ -174,6 +174,7 @@ CONFIG = {
     ]},
     "extension_qty_pct": "0.5%",
     "step_atr_mult": 2.0,
+    "base_min_distance_atr_mult": 2.0,
     "pullback_atr_mult": 1.0,
     "max_stack_pct_of_balance": "90%",
     "sleep_interval": 1.0, "order_notifications_enabled": False,
@@ -357,6 +358,28 @@ def test_recovery_base_distance_is_atr_step_of_base_tf(bot):
 
     assert prices(bot) == [100.51]
     assert "TOO CLOSE" in res.status
+
+
+def test_recovery_base_distance_by_own_mult_not_step(tmp_path, monkeypatch):
+    """Дистанция новой Base - base_min_distance_atr_mult, шаг расширений
+    (step_atr_mult = 2) на неё не влияет."""
+    cfg = copy.deepcopy(CONFIG)
+    cfg["base_min_distance_atr_mult"] = 1.0
+    bot = make_bot(tmp_path, monkeypatch, cfg)
+    start_stack(bot)
+    bot.proxy.set_price(99.0)                          # 100.51 - 99.01 >= 1
+    bot.proxy.ha["60"] = up(98.0)
+
+    bot.strategy.resolve()
+
+    assert prices(bot) == [99.01, 100.51]
+
+
+def test_base_min_distance_atr_mult_required():
+    cfg = copy.deepcopy(CONFIG)
+    del cfg["base_min_distance_atr_mult"]
+    with pytest.raises(ValidationError):
+        MaxSchema.model_validate(cfg)
 
 
 def test_recovery_base_on_last_step_notifies(bot):

@@ -36,9 +36,12 @@ class MaxSchema(BaseModel):
     # Размер якоря и расширения, % баланса
     extension_qty_pct: Pct
 
-    # Шаг = step_atr_mult * ATR: расширения и якорь - ATR(ТФ ступени
-    # расширений), новая Base - ATR(ТФ ступени Base)
+    # Шаг расширений и якоря = step_atr_mult * ATR(ТФ ступени расширений)
     step_atr_mult: float = Field(gt=0)
+
+    # Минимальная дистанция новой Base в RECOVERY до каждого уровня стека =
+    # base_min_distance_atr_mult * ATR(ТФ ступени Base)
+    base_min_distance_atr_mult: float = Field(gt=0)
 
     # Разворот на ТФ расширений (закрытие и вердикт): откат от ближайшей
     # вершины на pullback_atr_mult * ATR(ТФ расширений) ИЛИ пробой Low

@@ -1,8 +1,8 @@
 """Новая Base в RECOVERY (в плюсе нет ни одного уровня).
 
 Копия логики общего common/recovery/base_open.py (common не меняется),
-но дистанция до уровней стека - ATR-шаг, как у расширений:
-step_atr_mult * ATR(ТФ новой Base), а не процент.
+но дистанция до уровней стека в ATR, а не процент:
+base_min_distance_atr_mult * ATR(ТФ новой Base).
 
 Порядок проверок: сигнал -> новая Base -> дистанция -> qty. Затем:
 - лесенка не исчерпана: открыть Base (размер base_qty_pct ступени),
@@ -24,10 +24,13 @@ class MaxRecoveryBase:
         self.base_opener = base_opener
         self.ladder_exhausted = False
 
-    def get_step(self) -> float:
-        """Дистанция новой Base: step_atr_mult * ATR(ТФ новой Base)."""
+    def get_min_distance(self) -> float:
+        """Минимальная дистанция новой Base до уровней стека:
+        base_min_distance_atr_mult * ATR(ТФ новой Base)."""
         data = self.state_store.data
-        return data.step_atr_mult * self.market.get_atr(data.tf_ladder.tf)
+        return data.base_min_distance_atr_mult * self.market.get_atr(
+            data.tf_ladder.tf
+        )
 
     def process(self) -> ResolveResult:
         data = self.state_store.data
@@ -45,13 +48,13 @@ class MaxRecoveryBase:
             return ResolveResult(False, "BASE: SKIPPED (NOT BASE)")
 
         # Дистанция до каждого уровня стека
-        step = self.get_step()
-        close_level = self.market.find_too_close(active_price, step)
+        min_distance = self.get_min_distance()
+        close_level = self.market.find_too_close(active_price, min_distance)
         if close_level is not None:
             return ResolveResult(
                 False,
                 f"BASE: TOO CLOSE TO LEVEL {close_level.price} "
-                f"(step {step:.6g})",
+                f"(min distance {min_distance:.6g})",
             )
 
         qty = self.get_qty()

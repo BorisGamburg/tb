@@ -49,7 +49,7 @@ pyramid\_max ждёт импульс после разворота и набир
 ## Base (EMPTY и RECOVERY)
 
 - Сигнал: HA breakout на ступени `tf_ladder.index` (пробой с откатом из pyramid\_2 + фильтр `bb` ступени) — без изменений.
-- В RECOVERY только ниже всех уровней, с дистанцией `step_atr_mult` × ATR(ТФ ступени) до всех уровней (`MaxRecoveryBase`) — без изменений.
+- В RECOVERY только ниже всех уровней, с дистанцией не меньше `base_min_distance_atr_mult` × ATR(ТФ ступени Base) до всех уровней (`MaxRecoveryBase`). Отдельно от шага расширений: при общем шаге на ступенях 60m и выше Base не успевала встать (2026-12-16).
 - Размер: `base_qty_pct` ступени `tf_ladder.index`.
 - После открытия: фронт = цена Base, `tf_ladder.index + 1`, `anchor_price = null`.
 - Сигнал пришёл, а лесенка исчерпана: Base не открывается, сообщение в Telegram, бот останавливается — без изменений.
@@ -138,7 +138,8 @@ HA для разворота вниз на ТФ расширений больш�
 | `tf_ladder` | лесенка Base: `steps` (`tf`, `bb`, `base_qty_pct`) и `index` |
 | `extension_ladder` | лесенка расширений: `steps` (`tf`) и `index` |
 | `extension_qty_pct` | размер якоря и расширения, % баланса |
-| `step_atr_mult` | шаг в ATR: расширения и якорь — ATR(ТФ ступени расширений), новая Base — ATR(ТФ ступени Base) |
+| `step_atr_mult` | шаг расширений и якоря в ATR(ТФ ступени расширений), > 0 |
+| `base_min_distance_atr_mult` | минимальная дистанция новой Base в RECOVERY до уровней стека в ATR(ТФ ступени Base), > 0 |
 | `pullback_atr_mult` | k: откат от пика в ATR(ТФ расширений), > 0 |
 | `max_stack_pct_of_balance` | аварийный лимит стека, % баланса |
 
@@ -177,6 +178,7 @@ HA для разворота вниз на ТФ расширений больш�
 - [x] Проверки при старте.
 - [x] Тесты (`tests/test_pyramid_max.py`), пример конфига.
 - [x] Разворот вниз на ТФ расширений по `PullbackSignal`: `pullback_atr_mult`, `[EXT PULLBACK]`, строка статуса, тесты (2026-12-15).
+- [x] Дистанция новой Base отдельным параметром `base_min_distance_atr_mult`, тесты (2026-12-16).
 - [ ] Перевод конфигов ARIA (`aria_pyr_max_buy.yaml`, `aria_pyr_max_sell.yaml`).
 - [ ] Прогон на бирже малым объёмом.
 

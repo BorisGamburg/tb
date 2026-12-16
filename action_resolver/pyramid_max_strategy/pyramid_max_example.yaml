@@ -33,7 +33,8 @@ extension_ladder:
         - tf: '60'
 
 extension_qty_pct: 0.5%     # размер якоря и расширения, % баланса
-step_atr_mult: 1.0          # шаг в ATR: расширения - ТФ расширений, новая Base - её ТФ
+step_atr_mult: 1.0          # шаг расширений и якоря в ATR(ТФ расширений)
+base_min_distance_atr_mult: 0.5    # новая Base в RECOVERY не ближе этого числа ATR(ТФ новой Base) к уровням стека
 pullback_atr_mult: 1.0      # разворот расширений: откат от вершины в ATR(ТФ расширений) или пробой Low
 
 max_stack_pct_of_balance: 30.0%        # авария: стек дороже этого % баланса
