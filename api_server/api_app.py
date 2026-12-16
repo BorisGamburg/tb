@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
+from api_server.bookkeeper import Bookkeeper
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.compensator import Compensator
@@ -57,12 +58,14 @@ def create_app(
     dispatcher: Dispatcher,
     scribe: Scribe,
     compensator: Compensator,
+    bookkeeper: Bookkeeper,
 ) -> FastAPI:
     """
     Узкое API для клиента tb_client: чтение данных ботов, команда боту
     объединить уровни стека (выполняет сам бот), запуск и остановка ботов,
     правка конфига остановленного бота, компенсационное закрытие части
-    позиции рыночным ордером с меткой comp-.
+    позиции рыночным ордером с меткой comp-, расчёт прибыли и незакрытых
+    лотов для этого закрытия.
     """
 
     app = FastAPI(title="tb api_server")
@@ -177,6 +180,14 @@ def create_app(
             symbol, bot,
             lambda: scribe.write(symbol, bot, edit.original_text, edit.text),
         )
+
+    @app.get("/symbols/{symbol}/compensation")
+    def compensation(symbol: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        # Ответ Бухгалтера как есть: {"ok": true, "profit": ..., "open": ...}
+        # или {"ok": false, "error": ...}
+        return bookkeeper.report(symbol)
 
     @app.post("/symbols/{symbol}/compensate")
     def compensate(symbol: str, request: CompensateRequest):

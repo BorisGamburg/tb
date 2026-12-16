@@ -1,11 +1,13 @@
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
 import uvicorn
 
 from api_server.api_app import create_app
+from api_server.bookkeeper import Bookkeeper
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.compensator import Compensator
@@ -17,7 +19,10 @@ from api_server.process_scout import ProcessScout
 from api_server.scribe import Scribe
 from api_server.screen_keeper import ScreenKeeper
 from api_server.spectator import Spectator
+from api_server.timekeeper import Timekeeper
 from proxy_server.proxy_driver import ProxyDriver
+
+CASHFLOW_TIMEOUT_MS = 30_000  # ожидание ответа proxy при расчёте для компенсации
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,10 +54,8 @@ if __name__ == "__main__":
     action_logger = init_action_logger(args.log_dir)
 
     scout = ProcessScout()
-    roster = BotRoster(
-        shelf=ConfigShelf(config_dir=args.config_dir),
-        scout=scout,
-    )
+    shelf = ConfigShelf(config_dir=args.config_dir)
+    roster = BotRoster(shelf=shelf, scout=scout)
 
     chronicler = Chronicler(log_dir=args.log_dir)
     librarian = Librarian(config_dir=args.config_dir)
@@ -72,5 +75,16 @@ if __name__ == "__main__":
     # Компенсационные ордера - через прокси, как у ботов
     compensator = Compensator(proxy_driver=ProxyDriver(logger=action_logger), logger=action_logger)
 
+    # Расчёт для компенсации: база та же, что у proxy и calc_closed_lots.
+    # Свой драйвер: клиент не должен ждать молчащий proxy 10 минут, как боты
+    cashflow_driver = ProxyDriver(logger=action_logger)
+    cashflow_driver.CASHFLOW_TIMEOUT_MS = CASHFLOW_TIMEOUT_MS
+    bookkeeper = Bookkeeper(
+        timekeeper=Timekeeper(shelf=shelf, librarian=librarian),
+        proxy_driver=cashflow_driver,
+        dsn=os.environ.get("PG_DSN"),
+        logger=action_logger,
+    )
+
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator, bookkeeper), host="127.0.0.1", port=args.port)

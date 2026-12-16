@@ -136,7 +136,7 @@ def test_api_endpoint():
         shelf = Shelf()
 
     proxy = FakeProxy(fills=[fill(100)])
-    app = create_app(Roster(), None, None, None, None, None, None, make(proxy))
+    app = create_app(Roster(), None, None, None, None, None, None, make(proxy), None)
     client = TestClient(app)
 
     r = client.post("/symbols/BEAMUSDT/compensate", json={"position": "Short", "qty": 100})

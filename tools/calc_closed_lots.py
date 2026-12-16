@@ -52,7 +52,10 @@ bybit_executions недостающие исполнения (быстро, то
 подряд от --since до сегодня, дни без закрытий - нулевой строкой. В режиме
 --bot не выводится.
 
-Скрипт считает только исполнения грида (фильтр зашит в load_execs).
+Сам расчёт (загрузка исполнений, funding, подбор лотов) - в общем модуле
+common/closed_lots, им же пользуется api_server (Бухгалтер).
+Отбор исполнений - только по стороне и closed_size (load_execs), кто выставил
+ордер, неважно: боты, компенсатор или вручную.
 Результат пишется в таблицы closed_lots и open_lots (создаются заранее).
 
 Режим одного бота (--bot NAME, можно несколько раз): берутся только
@@ -67,53 +70,36 @@ DSN: --dsn или переменная окружения PG_DSN.
 """
 import argparse
 import csv
-import heapq
-import json
 import os
 import sys
-import urllib.parse
-import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from itertools import count
 from pathlib import Path
 
-DEFAULT_TABLE = "bybit_executions"
+# tools/ лежит в каталоге проекта prog: добавляем его родителя в путь.
+# Общий расчёт берём как prog.common: просто common отсюда - это tools/common
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from prog.common.closed_lots.execution_loader import (  # noqa: E402
+    DEFAULT_TABLE,
+    TRADE_TYPES,
+    load_execs,
+    load_funding,
+)
+from prog.common.closed_lots.lot_matcher import (  # noqa: E402
+    COMP_LINK_PREFIX,
+    DIRECTIONS,
+    D,
+    OrphanCloseError,
+    PositionReversalError,
+    match_lots,
+    unrealized_pnl,
+)
+from prog.common.closed_lots.ticker import fetch_ticker  # noqa: E402
+
 CLOSED_TABLE = "closed_lots"
 BOT_CLOSED_TABLE = "bot_closed_lots"
-BOT_ORDERS_TABLE = "bot_orders"
 OPEN_TABLE = "open_lots"
-TRADE_TYPES = ("Trade", "AdlTrade", "BustTrade")
-# Метка компенсационных закрытий (orderLinkId ордера Компенсатора): такое
-# закрытие гасит дальние лоты, а не ближние.
-COMP_LINK_PREFIX = "comp-"
-BYBIT_API = os.environ.get("BYBIT_API_URL", "https://api.bybit.com")
-
-# Hedge-режим: шорт и лонг - две независимые позиции, считаются раздельно.
-#   Short: открытие Sell (closed_size = 0), закрытие Buy (closed_size > 0)
-#   Long:  открытие Buy  (closed_size = 0), закрытие Sell (closed_size > 0)
-# funding_side - значение side у записей Funding для этой позиции.
-# book_field - поле тикера, по которому реально закрывается позиция
-#   (шорт закрывается покупкой по ask, лонг - продажей по bid).
-DIRECTIONS = {
-    "Short": {"open_side": "Sell", "close_side": "Buy", "funding_side": "Sell",
-              "book_field": "ask1Price"},
-    "Long": {"open_side": "Buy", "close_side": "Sell", "funding_side": "Buy",
-             "book_field": "bid1Price"},
-}
-
-
-class PositionReversalError(Exception):
-    """Исполнение закрытия больше всей открытой противоположной позиции."""
-
-
-class OrphanCloseError(Exception):
-    """Закрытие, для которого нет открытого лота (режим --bot)."""
-
-
-def D(x):
-    return Decimal(str(x))
-
 
 PROXY_CHECK_TOLERANCE = D("0.01")   # USDT: расхождение итога со proxy
 
@@ -126,212 +112,6 @@ def parse_since(value: str) -> datetime:
         raise argparse.ArgumentTypeError(
             f"--since: ожидается дата YYYY-MM-DD, получено {value!r}")
     return day.replace(tzinfo=timezone.utc)
-
-
-def match_lots(execs, direction=None):
-    """execs: итерируемое dict-ов-исполнений (по возрастанию времени) с ключами
-    exec_id, exec_time, side ('Buy'/'Sell'), price, qty, fee (Decimal),
-    необязательный link (orderLinkId ордера).
-
-    Закрытие гасит ближние лоты (наверху кучи). Компенсационное закрытие
-    (link начинается с COMP_LINK_PREFIX) гасит дальние лоты.
-
-    direction ("Short"/"Long") - строгий режим одной позиции (--bot):
-    закрытие (сторона close_side) без открытого лота -> OrphanCloseError.
-
-    Возвращает (closed_lots, open_lots):
-      closed_lots - список закрытых лотов (dict),
-      open_lots   - список открытых лотов в буфере.
-    """
-    seq = count()
-    shorts = []  # куча: (-price, seq, lot)  -> наверху самая высокая цена
-    longs = []   # куча: (price, seq, lot)   -> наверху самая низкая цена
-    closed_lots = []
-
-    for e in execs:
-        qty, price, fee = e["qty"], e["price"], e["fee"]
-        if qty <= 0:
-            continue
-        is_buy = e["side"] == "Buy"
-        opposite = shorts if is_buy else longs   # Buy закрывает шорты, Sell - лонги
-        is_comp = is_comp_close(e)
-        remaining = qty
-        had_opposite = bool(opposite)
-
-        if (direction is not None and not had_opposite
-                and e["side"] == DIRECTIONS[direction]["close_side"]):
-            raise OrphanCloseError(
-                f"закрытие без открытого лота: exec_id={e['exec_id']}, "
-                f"время={e['exec_time']:%Y-%m-%d %H:%M:%S}, бот={e.get('bot')}, "
-                f"сторона={e['side']}, объём={qty}")
-
-        while remaining > 0 and opposite:
-            item = pick_far_lot(opposite) if is_comp else opposite[0]
-            lot = item[2]
-            m = min(remaining, lot["qty"])
-
-            open_fee = lot["fee"] * m / lot["qty"]
-            close_fee = fee * m / qty
-            lot["fee"] -= open_fee
-            lot["qty"] -= m
-            remaining -= m
-
-            if is_buy:   # закрываем шорт-лот
-                direction = "Short"
-                gross = (lot["price"] - price) * m
-            else:        # закрываем лонг-лот
-                direction = "Long"
-                gross = (price - lot["price"]) * m
-
-            closed_lots.append({
-                "direction": direction,
-                "open_bot": lot.get("bot"),
-                "close_bot": e.get("bot"),
-                "open_time": lot["time"],
-                "close_time": e["exec_time"],
-                "open_exec_id": lot["exec_id"],
-                "close_exec_id": e["exec_id"],
-                "qty": m,
-                "open_price": lot["price"],
-                "close_price": price,
-                "gross_pnl": gross,
-                "fees": -(open_fee + close_fee),   # комиссии - расход, знак минус
-                "net_pnl": gross - (open_fee + close_fee),
-            })
-
-            if lot["qty"] == 0:
-                if is_comp:
-                    opposite.remove(item)
-                    heapq.heapify(opposite)
-                else:
-                    heapq.heappop(opposite)
-
-        if remaining > 0 and had_opposite:
-            # закрытие больше всей противоположной позиции - разворот
-            raise PositionReversalError(
-                f"Исполнение закрытия больше открытой позиции: exec_id={e['exec_id']}, "
-                f"время={e['exec_time']:%Y-%m-%d %H:%M:%S}, сторона={e['side']}, "
-                f"объём={qty}, лишний остаток={remaining}"
-            )
-
-        if remaining > 0:  # нет противоположных лотов - это открытие, создаём лот
-            lot = {
-                "time": e["exec_time"], "exec_id": e["exec_id"],
-                "price": price, "qty": remaining, "open_qty": remaining,
-                "fee": fee * remaining / qty,
-                "side": "Long" if is_buy else "Short",
-                "bot": e.get("bot"),
-            }
-            if is_buy:
-                heapq.heappush(longs, (price, next(seq), lot))
-            else:
-                heapq.heappush(shorts, (-price, next(seq), lot))
-
-    open_lots = [x[2] for x in shorts] + [x[2] for x in longs]
-    return closed_lots, open_lots
-
-
-def is_comp_close(e) -> bool:
-    """Исполнение ордера Компенсатора (по метке orderLinkId)."""
-    return (e.get("link") or "").startswith(COMP_LINK_PREFIX)
-
-
-def pick_far_lot(heap):
-    """Дальний лот кучи - с наибольшим ключом.
-
-    Куча шортов: ключ (-price, seq) -> наибольший у самой низкой цены.
-    Куча лонгов: ключ (price, seq)  -> наибольший у самой высокой цены.
-    При равной цене - более поздний лот (seq больше).
-    """
-    return max(heap, key=lambda x: (x[0], x[1]))
-
-
-def unrealized_pnl(lot, price):
-    """Нереализованный PnL открытого лота по цене price (без учёта комиссии)."""
-    if lot["side"] == "Short":
-        return (lot["price"] - price) * lot["qty"]
-    return (price - lot["price"]) * lot["qty"]
-
-
-def load_execs(dsn, table, symbol, direction, since, bots=None):
-    """Загружает исполнения одной позиции (Short или Long) по символу.
-
-    Временный фильтр (пока боты не ставят order_link_id):
-      открытие  - сторона open_side с closed_size = 0,
-      закрытие  - сторона close_side с closed_size > 0.
-    """
-    import psycopg2
-    from psycopg2 import sql
-
-    cfg = DIRECTIONS[direction]
-    if bots:
-        # Только исполнения ордеров этих ботов; bot - кто выставил ордер
-        query = sql.SQL(
-            "SELECT e.exec_id, e.exec_time, e.side, e.exec_price, e.exec_qty, "
-            "e.exec_fee, o.bot, e.order_link_id "
-            "FROM {} e JOIN {} o ON o.order_id = e.order_id "
-            "WHERE e.symbol = %s AND e.exec_type IN %s AND e.exec_time >= %s "
-            "AND o.bot = ANY(%s) "
-            "AND ((e.side = %s AND coalesce(e.closed_size, 0) = 0) "
-            "  OR (e.side = %s AND coalesce(e.closed_size, 0) > 0)) "
-            "ORDER BY e.exec_time, e.exec_id"
-        ).format(sql.Identifier(table), sql.Identifier(BOT_ORDERS_TABLE))
-        params = (symbol, TRADE_TYPES, since, list(bots),
-                  cfg["open_side"], cfg["close_side"])
-    else:
-        query = sql.SQL(
-            "SELECT exec_id, exec_time, side, exec_price, exec_qty, exec_fee, "
-            "NULL, order_link_id "
-            "FROM {} WHERE symbol = %s AND exec_type IN %s AND exec_time >= %s "
-            "AND ((side = %s AND coalesce(closed_size, 0) = 0) "
-            "  OR (side = %s AND coalesce(closed_size, 0) > 0)) "
-            "ORDER BY exec_time, exec_id"
-        ).format(sql.Identifier(table))
-        params = (symbol, TRADE_TYPES, since, cfg["open_side"], cfg["close_side"])
-
-    conn = psycopg2.connect(dsn)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(query, params)
-            rows = cur.fetchall()
-    finally:
-        conn.close()
-
-    return [
-        {"exec_id": r[0], "exec_time": r[1], "side": r[2],
-         "price": D(r[3]), "qty": D(r[4]), "fee": D(r[5] or 0), "bot": r[6],
-         "link": r[7]}
-        for r in rows
-    ]
-
-
-def load_funding(dsn, table, symbol, direction, since):
-    """Сумма Funding по позиции (Short -> side Sell, Long -> side Buy).
-
-    Знак: плюс - получили, минус - заплатили (execFee у Funding
-    положительный, если заплатили, поэтому знак меняется).
-    """
-    import psycopg2
-    from psycopg2 import sql
-
-    query = sql.SQL(
-        "SELECT -COALESCE(SUM(exec_fee), 0) "
-        "FROM {} "
-        "WHERE symbol = %s "
-        "AND exec_type = 'Funding' "
-        "AND exec_time >= %s "
-        "AND side = %s"
-    ).format(sql.Identifier(table))
-
-    conn = psycopg2.connect(dsn)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(query, (symbol, since, DIRECTIONS[direction]["funding_side"]))
-            row = cur.fetchone()
-    finally:
-        conn.close()
-
-    return D(row[0])
 
 
 def load_last_price(dsn, table, symbol):
@@ -356,27 +136,6 @@ def load_last_price(dsn, table, symbol):
     return D(row[0]) if row else None
 
 
-def fetch_ticker(symbol):
-    """Тикер с Bybit (публичный API, ключи не нужны).
-
-    Возвращает dict цен (Decimal): lastPrice, markPrice, bid1Price, ask1Price.
-    При ошибке возвращает None.
-    """
-    url = f"{BYBIT_API}/v5/market/tickers?" + urllib.parse.urlencode(
-        {"category": "linear", "symbol": symbol})
-    try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            data = json.load(resp)
-        if data.get("retCode") != 0:
-            raise ValueError(data.get("retMsg"))
-        item = data["result"]["list"][0]
-        return {k: D(item[k]) for k in
-                ("lastPrice", "markPrice", "bid1Price", "ask1Price")}
-    except Exception as err:
-        print(f"Не удалось получить цену с биржи: {err}", file=sys.stderr)
-        return None
-
-
 def pick_price(ticker, direction, price_type):
     """Выбирает цену из тикера: lastPrice, markPrice или book
     (ask1 для шорта, bid1 для лонга - цена, по которой реально закроется)."""
@@ -393,8 +152,6 @@ def request_proxy_cashflow(symbol, sides, since_str):
     исполнения с since. Возвращает {side: ответ} (только для полученных)
     или {} если proxy недоступен."""
     try:
-        # tools/ лежит в каталоге проекта prog: добавляем его родителя в путь
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         import logging
         from prog.proxy_server.proxy_driver import ProxyDriver
     except Exception as err:
@@ -423,7 +180,6 @@ def request_proxy_cashflow(symbol, sides, since_str):
 def request_proxy_balance():
     """Баланс депозита из proxy (USDT) или None, если proxy недоступен."""
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         import logging
         from prog.proxy_server.proxy_driver import ProxyDriver
         driver = ProxyDriver(logging.getLogger("calc_closed_lots"))
