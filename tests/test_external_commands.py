@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from action_processor.action_processor import ActionProcessor
 from action_processor.external_command_processor import ExternalCommandProcessor
 from action_processor.level_welder import LevelWelder
+from action_processor.review_marker import ReviewMarker
 from action_processor.state.stack_schema import StackElem
 from ipc.zmq_client import ZmqClient
 from test_level_welder import FakeState
@@ -41,6 +42,7 @@ def make_processor(stem: str) -> ActionProcessor:
         side="Buy",
         action_service=None,
         level_welder=LevelWelder(proc.state_store, logger),
+        review_marker=ReviewMarker(proc.state_store, logger),
         logger=logger,
     )
     return proc

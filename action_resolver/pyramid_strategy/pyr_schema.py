@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
 
@@ -27,3 +28,8 @@ class PyrSchema(BaseModel):
 
     # --- Stack / текущие уровни ---
     stack: StackData
+
+    # Когда человек последний раз проверил бота (UTC). Служебное поле, не
+    # настройка: пишет бот по команде MARK_REVIEWED, у остановленного бота -
+    # api_server. null или нет в конфиге - ни разу не проверялся
+    reviewed_at: datetime | None = None

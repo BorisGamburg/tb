@@ -62,7 +62,8 @@ def create_app(
 ) -> FastAPI:
     """
     Узкое API для клиента tb_client: чтение данных ботов, команда боту
-    объединить уровни стека (выполняет сам бот), запуск и остановка ботов,
+    объединить уровни стека (выполняет сам бот), отметка «бот проверен»
+    (у работающего ставит сам бот), запуск и остановка ботов,
     правка конфига остановленного бота, компенсационное закрытие части
     позиции рыночным ордером с меткой comp-, расчёт прибыли и незакрытых
     лотов для этого закрытия.
@@ -150,6 +151,35 @@ def create_app(
             return refuse(504, "bot no answer")
 
         # Ответ бота как есть: {"ok": true, "merged": {...}} или {"ok": false, "error": "..."}
+        return reply
+
+    # Отметка «проверено сейчас». Конфиг работающего бота пишет только сам бот,
+    # поэтому ему - команда; остановленному отметку ставит Переписчик
+    @app.post("/symbols/{symbol}/bots/{bot}/review")
+    def review_bot(symbol: str, bot: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+
+        processes = roster.processes(symbol, bot)
+        if processes is None:
+            return not_found("bot")
+        if processes >= 2:
+            return refuse(409, "bot duplicated")
+
+        if processes == 0:
+            # Бот мог успеть запуститься - тогда отказ "bot running"
+            return dispatcher.while_stopped(
+                symbol, bot,
+                lambda: scribe.mark_reviewed(symbol, bot),
+            )
+
+        reply, problem = courier.deliver(bot, {"command": "MARK_REVIEWED"})
+        if problem == "no mailbox":
+            return refuse(409, "bot has no mailbox")
+        if problem == "no answer":
+            return refuse(504, "bot no answer")
+
+        # Ответ бота как есть: {"ok": true, "reviewed_at": "..."} или {"ok": false, "error": "..."}
         return reply
 
     @app.post("/symbols/{symbol}/bots/{bot}/start")

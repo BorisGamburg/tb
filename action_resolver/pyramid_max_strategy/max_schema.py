@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,7 +15,8 @@ class MaxSchema(BaseModel):
     """Конфиг и состояние pyramid_max (см. «pyramid_max спецификация
     стратегии.md»).
 
-    Все поля обязательны, значений по умолчанию нет; лишние поля - ошибка
+    Все поля обязательны, значений по умолчанию нет (кроме служебного
+    reviewed_at); лишние поля - ошибка
     (extra="forbid"). Поля состояния могут быть null, но должны быть в
     конфиге."""
 
@@ -68,3 +70,8 @@ class MaxSchema(BaseModel):
 
     # --- Stack / текущие уровни ---
     stack: StackData
+
+    # Когда человек последний раз проверил бота (UTC). Служебное поле, не
+    # настройка: пишет бот по команде MARK_REVIEWED, у остановленного бота -
+    # api_server. null или нет в конфиге - ни разу не проверялся
+    reviewed_at: datetime | None = None
