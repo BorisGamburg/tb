@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from typing import List, Optional
 from action_processor.state.stack_schema import StackData, StackElem
 from math import fsum, isfinite
@@ -23,11 +24,14 @@ class StackMng:
         initial_qty: float,
         fee: float = 0.0,
     ) -> StackElem:
+        # Новый уровень - время открытия; объединенные (merge) собираются
+        # без push и времени не получают
         entry = StackElem(
             price=price,
             qty=qty,
             fee=fee,
-            initial_qty=initial_qty
+            initial_qty=initial_qty,
+            created_at=datetime.now(timezone.utc).replace(microsecond=0),
         )
 
         self.data.entries.append(entry)
