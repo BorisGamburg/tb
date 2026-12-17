@@ -248,6 +248,9 @@ class GridMTFStrategy(BaseStrategy):
         entry,
         bbw_check_details: BBWCheckDetails,
     ) -> tuple[ExecutionResult, RearmCheckResult | None]:
+        # Номер закрываемого уровня - до закрытия: по нему шаблон для REARM
+        level = len(self.state_store.stack_mng.data.entries) - 1
+
         exec_result = self._execute_close(
             entry,
             reason="bbw",
@@ -260,9 +263,7 @@ class GridMTFStrategy(BaseStrategy):
             return exec_result, None
 
         rearm_result, rearm_check_result = (
-            self.rearm_manager._resolve_rearm(
-                initial_qty=entry.initial_qty
-            )
+            self.rearm_manager._resolve_rearm(level=level)
         )
 
         if rearm_result is not None:

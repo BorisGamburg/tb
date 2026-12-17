@@ -1,4 +1,5 @@
-"""grid_mtf REARM: добор остатка после частичного исполнения."""
+"""grid_mtf REARM: объём из шаблона, добор остатка после частичного
+исполнения."""
 import logging
 from math import floor
 from types import SimpleNamespace as NS
@@ -8,6 +9,9 @@ from action_processor.execution.execution_result import ExecutionResult
 from action_processor.execution.limit_order_result import LimitOrderStatus
 from action_processor.state.stack_mng import StackMng
 from action_processor.state.stack_schema import StackData
+from action_resolver.grid_mtf_strategy.grid_mtf_strategy import (
+    GridMTFStrategy,
+)
 from action_resolver.grid_mtf_strategy.rearm_manager import (
     RearmCheckResult,
     RearmMng,
@@ -57,7 +61,8 @@ class FakeTelegram:
 
 
 def make_rearm(levels, fills, prices, market_prices, side="Sell",
-               min_dist_pct=1.0):
+               min_dist_pct=1.0, qty_pcts=(1.7,)):
+    """Баланс 100, цена 0.1: qty_pct 1.7% -> 17 монет."""
     logger = logging.getLogger("test")
     stack = StackData(entries=[])
     stack_mng = StackMng(stack, logger)
@@ -75,7 +80,10 @@ def make_rearm(levels, fills, prices, market_prices, side="Sell",
     telegram = FakeTelegram()
 
     mng = RearmMng(
-        state_store=state_store, map_mng=None, proxy_driver=None,
+        state_store=state_store,
+        map_mng=NS(get_template_by_level=lambda n: NS(qty_pct=qty_pcts[n])),
+        proxy_driver=NS(get_balance=lambda: 100.0,
+                        get_last_price=lambda symbol: 0.1),
         price_service=price_service, logger=logger, symbol="ARIAUSDT",
         side=side, trading_info=FakeTradingInfo(),
         action_service=action_service, telegram=telegram,
@@ -93,7 +101,7 @@ def test_full_fill_no_remainder():
     mng, stack, svc, tg = make_rearm(
         levels=[0.19852], fills=[17], prices=[0.21843], market_prices=[])
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     assert res.qty == 17 and res.status == LimitOrderStatus.FILLED
     assert len(svc.commands) == 1
@@ -107,7 +115,7 @@ def test_partial_fill_remainder_merged_into_one_level():
         prices=[0.21843, 0.21840, 0.21838],
         market_prices=[0.21840, 0.21838])
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     assert [c.qty for c in svc.commands] == [17, 15, 5]
     levels = rearm_levels(stack)
@@ -126,7 +134,7 @@ def test_remainder_stops_on_distance():
         levels=[0.21700], fills=[2, 3], prices=[0.22000, 0.21950],
         market_prices=[0.21950, 0.21800])
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     # 1-й добор при 0.21950 (дистанция 1.14%), 2-й при 0.21800 - стоп
     assert [c.qty for c in svc.commands] == [17, 15]
@@ -142,7 +150,7 @@ def test_own_partial_level_does_not_block_remainder():
         levels=[], fills=[2, 15], prices=[0.21843, 0.21843],
         market_prices=[0.21843])
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     assert res.qty == 17
     assert len(stack.data.entries) == 1
@@ -154,7 +162,7 @@ def test_remainder_attempts_limited():
         levels=[], fills=[1] * 6, prices=[0.2] * 6,
         market_prices=[0.2] * 5)
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     assert len(svc.commands) == 1 + RearmMng.FILL_REMAINDER_ATTEMPTS
     assert res.qty == 6 and res.status == LimitOrderStatus.PARTIALLY_FILLED
@@ -168,7 +176,42 @@ def test_unfilled_remainder_attempt_is_retried():
         levels=[], fills=[2, 0, 15], prices=[0.2, 0.2, 0.2],
         market_prices=[0.2, 0.2])
 
-    res, _ = mng._resolve_rearm(initial_qty=17)
+    res, _ = mng._resolve_rearm(level=0)
 
     assert [c.qty for c in svc.commands] == [17, 15, 15]
     assert res.qty == 17
+
+
+def test_qty_from_template_of_the_level():
+    # Уровень 1 -> шаблон 1 (3% = 30 монет), сколько бы уровней ни осталось
+    for levels in ([0.15], [0.15, 0.16]):
+        mng, stack, svc, tg = make_rearm(
+            levels=levels, fills=[30], prices=[0.2], market_prices=[],
+            qty_pcts=(1.7, 3.0))
+
+        res, _ = mng._resolve_rearm(level=1)
+
+        assert svc.commands[0].qty == 30 and res.qty == 30
+
+
+def test_strategy_rearms_closed_level_by_its_template():
+    """Выход BBW: REARM получает номер закрытого уровня, даже если уровень
+    закрылся частично и остался в стеке."""
+    for closed_whole in (True, False):
+        entries = [NS(qty=100.0, initial_qty=100.0) for _ in range(3)]
+        calls = []
+
+        def close(entry, reason, details):
+            if closed_whole:
+                entries.remove(entry)
+            return NS(executed=True)
+
+        strategy = NS(
+            state_store=NS(stack_mng=NS(data=NS(entries=entries))),
+            _execute_close=close,
+            rearm_manager=NS(_resolve_rearm=lambda level: (
+                calls.append(level), (None, None))[1]),
+        )
+        GridMTFStrategy._execute_bbw_exit(strategy, entries[-1], None)
+
+        assert calls == [2]

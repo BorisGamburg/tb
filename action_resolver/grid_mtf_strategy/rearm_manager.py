@@ -138,9 +138,9 @@ class RearmMng:
             rsi_tf=rsi_tf,
         )
 
-    def _get_qty(self):
-        level = len(self.state_store.stack_mng.data.entries)
-
+    def _get_qty(self, level: int) -> float:
+        """Объём REARM - из шаблона уровня (как у обычного входа), а не из
+        закрытого уровня: новый qty_pct действует с первого же REARM."""
         cur_map_elem = self.map_mng.get_template_by_level(level)
         qty_factor = cur_map_elem.qty_pct / 100
 
@@ -154,7 +154,7 @@ class RearmMng:
 
         if qty <= 0:
             raise RuntimeError(
-                f"Invalid OPEN qty: {qty} "
+                f"Invalid REARM qty: {qty} "
                 f"(level={level}, qty_factor={qty_factor})"
             )
 
@@ -205,8 +205,10 @@ class RearmMng:
 
     def _resolve_rearm(
         self,
-        initial_qty: float
+        level: int
     ) -> tuple[ExecutionResult | None, RearmCheckResult]:
+        """level - номер закрытого уровня в стеке (с нуля), он же номер
+        шаблона."""
         while True:
             # Проверяем, нужно ли выполнять REARM
             check_result = self.check()
@@ -217,7 +219,7 @@ class RearmMng:
             else:
                 # REARM нужен -> выполняем его
                 exec_result = self._execute_rearm(
-                    initial_qty=initial_qty
+                    initial_qty=self._get_qty(level)
                 )
 
                 # Проверяем, выполнен ли REARM
