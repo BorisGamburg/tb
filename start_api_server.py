@@ -9,6 +9,7 @@ import uvicorn
 from api_server.api_app import create_app
 from api_server.auditor import Auditor
 from api_server.bookkeeper import Bookkeeper
+from api_server.registrar import Registrar
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
 from api_server.compensator import Compensator
@@ -86,5 +87,8 @@ if __name__ == "__main__":
         logger=action_logger,
     )
 
+    # Сделки ботов для отметок на графике - из той же базы
+    registrar = Registrar(dsn=os.environ.get("PG_DSN"), logger=action_logger)
+
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator, bookkeeper), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator, bookkeeper, registrar), host="127.0.0.1", port=args.port)

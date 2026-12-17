@@ -11,6 +11,7 @@ from api_server.compensator import Compensator
 from api_server.courier import Courier
 from api_server.dispatcher import Dispatcher
 from api_server.librarian import Librarian
+from api_server.registrar import Registrar
 from api_server.scribe import Scribe
 from api_server.spectator import Spectator
 
@@ -59,6 +60,7 @@ def create_app(
     scribe: Scribe,
     compensator: Compensator,
     bookkeeper: Bookkeeper,
+    registrar: Registrar | None = None,
 ) -> FastAPI:
     """
     Узкое API для клиента tb_client: чтение данных ботов, команда боту
@@ -66,7 +68,7 @@ def create_app(
     (у работающего ставит сам бот), запуск и остановка ботов,
     правка конфига остановленного бота, компенсационное закрытие части
     позиции рыночным ордером с меткой comp-, расчёт прибыли и незакрытых
-    лотов для этого закрытия.
+    лотов для этого закрытия, сделки бота для отметок на графике.
     """
 
     app = FastAPI(title="tb api_server")
@@ -125,6 +127,18 @@ def create_app(
         if result is None:
             return not_found("status")
         return result
+
+    # Сделки бота с момента since (unix-секунды) - отметки на графике.
+    # Ответ Регистратора: {"ok": true, "trades": [...]} или {"ok": false, "error": ...}
+    @app.get("/symbols/{symbol}/bots/{bot}/trades")
+    def bot_trades(symbol: str, bot: str, since: int = 0):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if not roster.shelf.has_bot(symbol, bot):
+            return not_found("bot")
+        if registrar is None:
+            return {"ok": False, "error": "no database"}
+        return registrar.trades(symbol, bot, since)
 
     @app.post("/symbols/{symbol}/bots/{bot}/stack/merge")
     def merge_stack_levels(symbol: str, bot: str, request: MergeRequest):
