@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Dict, Literal
 
@@ -49,3 +50,8 @@ class GridMTFSchema(BaseModel):
 
     # --- TEMPLATE STAGES ---
     templates: Dict[int, GridMTFTemplate]
+
+    # Когда человек последний раз проверил бота (UTC). Служебное поле, не
+    # настройка: пишет бот по команде MARK_REVIEWED, у остановленного бота -
+    # api_server. null или нет в конфиге - ни разу не проверялся
+    reviewed_at: datetime | None = None

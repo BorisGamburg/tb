@@ -7,6 +7,7 @@ from pathlib import Path
 import uvicorn
 
 from api_server.api_app import create_app
+from api_server.auditor import Auditor
 from api_server.bookkeeper import Bookkeeper
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
@@ -55,10 +56,9 @@ if __name__ == "__main__":
 
     scout = ProcessScout()
     shelf = ConfigShelf(config_dir=args.config_dir)
-    roster = BotRoster(shelf=shelf, scout=scout)
-
     chronicler = Chronicler(log_dir=args.log_dir)
     librarian = Librarian(config_dir=args.config_dir)
+    roster = BotRoster(shelf=shelf, scout=scout, auditor=Auditor(librarian=librarian))
     courier = Courier()
     spectator = Spectator(status_dir=args.status_dir)
 

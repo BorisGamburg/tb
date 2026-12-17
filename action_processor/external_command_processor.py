@@ -2,6 +2,7 @@ from action_processor.action import Action, ActionCommand
 from action_processor.action_service import ActionService
 from action_processor.level_welder import LevelWelder
 from action_processor.process_result import ProcessResult
+from action_processor.review_marker import ReviewMarker
 
 
 class ExternalCommandProcessor:
@@ -12,12 +13,14 @@ class ExternalCommandProcessor:
         side: str,
         action_service: ActionService,
         level_welder: LevelWelder,
+        review_marker: ReviewMarker,
         logger,
     ):
         self.symbol = symbol
         self.side = side
         self.action_service = action_service
         self.level_welder = level_welder
+        self.review_marker = review_marker
         self.logger = logger
 
     def process(
@@ -56,6 +59,12 @@ class ExternalCommandProcessor:
             )
             process_result.executed = reply["ok"]
             process_result.reply = reply
+            return process_result
+
+        if command == "MARK_REVIEWED":
+            # Не торговое действие: executed не ставим, иначе бот начал бы
+            # новую итерацию и печатал отчет по стеку
+            process_result.reply = self.review_marker.mark()
             return process_result
 
         self.logger.error(

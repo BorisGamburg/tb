@@ -13,6 +13,7 @@ from action_resolver.strategy_factory import StrategyFactory
 from action_processor.action_service import ActionService
 from action_processor.external_command_processor import ExternalCommandProcessor
 from action_processor.level_welder import LevelWelder
+from action_processor.review_marker import ReviewMarker
 from action_processor.process_result import ProcessResult
 from action_processor.status_board import StatusBoard
 from action_resolver.resolve_result import ResolveResult
@@ -55,6 +56,10 @@ class ActionProcessor:
             side=self.state_store.data.side,
             action_service=self.action_service,
             level_welder=LevelWelder(
+                state_store=self.state_store,
+                logger=self.logger,
+            ),
+            review_marker=ReviewMarker(
                 state_store=self.state_store,
                 logger=self.logger,
             ),
