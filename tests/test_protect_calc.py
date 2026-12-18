@@ -9,9 +9,8 @@
 """
 import pytest
 
+from common.cashflow.position_calc import calc_breakeven, calc_side_result
 from action_resolver.hedge_3_strategy.protect_calc import (
-    calc_breakeven,
-    calc_main_result,
     calc_net_loss,
     calc_required_protect_ratio as calc_ratio,
 )
@@ -132,7 +131,7 @@ def test_cashflow_shows_hidden_loss():
     """Пример из обсуждения: продали 100 по 0.30, откупили 50 по 0.40,
     снова продали 50 по 0.40. Bybit покажет 0 (средняя 0.35), реально -5."""
     cash = 100 * 0.30 - 50 * 0.40 + 50 * 0.40      # = 30
-    assert calc_main_result("Sell", cash, 100, bid=0.35, ask=0.35) == pytest.approx(-5.0)
+    assert calc_side_result("Sell", cash, 100, bid=0.35, ask=0.35) == pytest.approx(-5.0)
     assert calc_breakeven("Sell", cash, 100) == pytest.approx(0.30)
     # без хеджа весь этот убыток идёт в защиту: 5 / (10% от 100) = 50%
     assert calc_ratio("Sell", cash, 100, 0.0, 0.0, 0.35, 0.35, 100.0, 0.10) == pytest.approx(0.5)

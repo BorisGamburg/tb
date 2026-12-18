@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 from typing import Callable
 
-from action_resolver.hedge_3_strategy.protect_calc import calc_breakeven, calc_side_result
 from api_server.timekeeper import Timekeeper
+from common.cashflow.position_calc import calc_breakeven, calc_side_result
 from common.closed_lots.ticker import fetch_ticker
 
 # Сторона символа на графике -> сторона позиции Bybit (режим двух позиций)

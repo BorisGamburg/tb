@@ -1,10 +1,9 @@
 """Расчёт требуемой защиты Hedge 3 по лимиту чистого убытка.
 
 Обе стороны символа - по реальному денежному потоку (кэшфлоу) из proxy
-(get_side_cashflow), а не по средней цене Bybit:
-    cash - деньги по сделкам стороны с даты начала счёта
-           (продажи +, покупки -, комиссии -, funding +/-);
-    qty  - объём позиции стороны по этим сделкам.
+(get_side_cashflow), а не по средней цене Bybit. Результат и безубыток
+стороны по кэшфлоу - в common/cashflow/position_calc.py (общие с
+api_server).
 
 Хеджевая сторона учитывается целиком (все боты на этой стороне), а не
 только собственный стек Hedge 3. Чистый убыток = -(результат основной
@@ -16,25 +15,7 @@ calc_hedge_result / calc_net_loss (хедж по стеку) оставлены 
 Все функции чистые: без биржи и proxy, только числа.
 """
 
-
-def calc_side_result(
-    side: str,
-    cash: float,
-    qty: float,
-    bid: float,
-    ask: float,
-) -> float:
-    """
-    Реальный результат стороны символа при закрытии сейчас
-    (прибыль > 0, убыток < 0), по кэшфлоу:
-        шорт (Sell): cash - qty * ask    (откуп по ask)
-        лонг (Buy):  cash + qty * bid    (продажа по bid)
-    """
-    if side == "Sell":
-        return cash - qty * ask
-    if side == "Buy":
-        return cash + qty * bid
-    raise ValueError(f"Некорректная сторона позиции: {side}")
+from common.cashflow.position_calc import calc_side_result
 
 
 def calc_ratio_from_net_loss(
@@ -54,35 +35,6 @@ def calc_ratio_from_net_loss(
         )
     loss_limit = max_loss_ratio * balance
     return min(max(0.0, net_loss / loss_limit), 1.0)
-
-
-def calc_main_result(
-    main_side: str,
-    main_cash: float,
-    main_qty: float,
-    bid: float,
-    ask: float,
-) -> float:
-    """
-    Реальный результат основной позиции при закрытии сейчас
-    (прибыль > 0, убыток < 0):
-        шорт (Sell): cash - qty * ask    (откуп по ask)
-        лонг (Buy):  cash + qty * bid    (продажа по bid)
-    """
-    if main_side == "Sell":
-        return main_cash - main_qty * ask
-    if main_side == "Buy":
-        return main_cash + main_qty * bid
-    raise ValueError(f"Некорректная сторона основной позиции: {main_side}")
-
-
-def calc_breakeven(main_side: str, main_cash: float, main_qty: float) -> float | None:
-    """Реальная цена безубытка основной позиции (результат = 0)."""
-    if main_qty <= 0:
-        return None
-    if main_side == "Sell":
-        return main_cash / main_qty
-    return -main_cash / main_qty
 
 
 def calc_hedge_result(
@@ -122,7 +74,7 @@ def calc_net_loss(
     Чистый убыток: основная позиция (по кэшфлоу) + хедж (по стеку).
     Убыток > 0, прибыль < 0.
     """
-    main_result = calc_main_result(main_side, main_cash, main_qty, bid, ask)
+    main_result = calc_side_result(main_side, main_cash, main_qty, bid, ask)
     hedge_result = calc_hedge_result(
         main_side, hedge_qty, hedge_entry, hedge_fee, bid, ask)
     return -(main_result + hedge_result)

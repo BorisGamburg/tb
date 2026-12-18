@@ -10,9 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.cashflow.position_calc import calc_breakeven, calc_side_result
 from action_resolver.hedge_3_strategy.protect_calc import (
-    calc_breakeven,
-    calc_main_result,
     calc_net_loss,
     calc_required_protect_ratio,
 )
@@ -54,7 +53,7 @@ ratio = calc_required_protect_ratio(
 )
 
 loss_limit = max_loss_ratio * balance
-main_result = calc_main_result(main_side, main_cash, main_qty, bid, ask)
+main_result = calc_side_result(main_side, main_cash, main_qty, bid, ask)
 breakeven = calc_breakeven(main_side, main_cash, main_qty)
 current_ratio = hedge_qty / main_qty
 

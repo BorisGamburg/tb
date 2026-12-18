@@ -26,14 +26,11 @@ from action_resolver.hedge_3_strategy.hedge_unwind import (
     SCHEME_B_TRIGGER_PCT,
 )
 from action_resolver.hedge_3_strategy.hedge_status import HedgeStatus
-from action_resolver.hedge_3_strategy.protect_calc import (
-    calc_breakeven,
-    calc_side_result,
-)
 from action_resolver.hedge_3_strategy.position_info import (
     PositionInfo,
 )
 from action_processor.bootstrap import AppContext
+from common.cashflow.position_calc import calc_breakeven, calc_side_result
 from common.ha_trend_checker import HATrendChecker
 from common.unwind.unwind_advisor import UnwindAdvisor, UnwindConfig
 
