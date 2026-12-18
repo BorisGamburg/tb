@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
+from api_server.appraiser import Appraiser
 from api_server.bookkeeper import Bookkeeper
 from api_server.bot_roster import BotRoster
 from api_server.chronicler import Chronicler
@@ -61,6 +62,7 @@ def create_app(
     compensator: Compensator,
     bookkeeper: Bookkeeper,
     registrar: Registrar | None = None,
+    appraiser: Appraiser | None = None,
 ) -> FastAPI:
     """
     Узкое API для клиента tb_client: чтение данных ботов, команда боту
@@ -68,7 +70,8 @@ def create_app(
     (у работающего ставит сам бот), запуск и остановка ботов,
     правка конфига остановленного бота, компенсационное закрытие части
     позиции рыночным ордером с меткой comp-, расчёт прибыли и незакрытых
-    лотов для этого закрытия, сделки бота для отметок на графике.
+    лотов для этого закрытия, сделки бота для отметок на графике,
+    позиции сторон символа по кэшфлоу для линий на графике.
     """
 
     app = FastAPI(title="tb api_server")
@@ -232,6 +235,17 @@ def create_app(
         # Ответ Бухгалтера как есть: {"ok": true, "profit": ..., "open": ...}
         # или {"ok": false, "error": ...}
         return bookkeeper.report(symbol)
+
+    # Позиции сторон символа по кэшфлоу: цена безубытка и результат сейчас.
+    # Ответ Оценщика как есть: {"ok": true, "positions": {"Short": ..., "Long": ...}}
+    # или {"ok": false, "error": ...}
+    @app.get("/symbols/{symbol}/positions")
+    def positions(symbol: str):
+        if roster.shelf.bot_configs(symbol) is None:
+            return not_found("symbol")
+        if appraiser is None:
+            return {"ok": False, "error": "no appraiser"}
+        return appraiser.report(symbol)
 
     @app.post("/symbols/{symbol}/compensate")
     def compensate(symbol: str, request: CompensateRequest):

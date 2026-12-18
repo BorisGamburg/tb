@@ -7,6 +7,7 @@ from pathlib import Path
 import uvicorn
 
 from api_server.api_app import create_app
+from api_server.appraiser import Appraiser
 from api_server.auditor import Auditor
 from api_server.bookkeeper import Bookkeeper
 from api_server.registrar import Registrar
@@ -80,15 +81,19 @@ if __name__ == "__main__":
     # Свой драйвер: клиент не должен ждать молчащий proxy 10 минут, как боты
     cashflow_driver = ProxyDriver(logger=action_logger)
     cashflow_driver.CASHFLOW_TIMEOUT_MS = CASHFLOW_TIMEOUT_MS
+    timekeeper = Timekeeper(shelf=shelf, librarian=librarian)
     bookkeeper = Bookkeeper(
-        timekeeper=Timekeeper(shelf=shelf, librarian=librarian),
+        timekeeper=timekeeper,
         proxy_driver=cashflow_driver,
         dsn=os.environ.get("PG_DSN"),
         logger=action_logger,
     )
 
+    # Позиции сторон символа по кэшфлоу для линий на графике - тот же драйвер
+    appraiser = Appraiser(timekeeper=timekeeper, proxy_driver=cashflow_driver, logger=action_logger)
+
     # Сделки ботов для отметок на графике - из той же базы
     registrar = Registrar(dsn=os.environ.get("PG_DSN"), logger=action_logger)
 
     # Только 127.0.0.1: наружу API не открываем, доступ через SSH-туннель
-    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator, bookkeeper, registrar), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_app(roster, chronicler, librarian, courier, spectator, dispatcher, scribe, compensator, bookkeeper, registrar, appraiser), host="127.0.0.1", port=args.port)
