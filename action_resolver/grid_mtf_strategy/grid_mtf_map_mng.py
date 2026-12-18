@@ -41,6 +41,13 @@ class GridMTFMapMng:
 
         return tpl 
 
+    def get_template_status(self, level: int) -> tuple[int, int, int] | None:
+        """(ключ, номер с 1, всего) темплейта уровня; None - темплейты кончились."""
+        if level >= len(self.templates_sorted):
+            return None
+        key, _ = self.templates_sorted[level]
+        return key, level + 1, len(self.templates_sorted)
+
     def get_tf_for_level(self, level: int) -> str:
         tpl = self.get_template_by_level(level)
         return tpl.entry_tf

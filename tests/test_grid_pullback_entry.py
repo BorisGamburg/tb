@@ -169,3 +169,15 @@ def test_status_line_shows_pullback():
     assert "PULLBACK: (5m) peak=105.0000000(-1)" in text
     assert "[peak]" in text or "[peak+low]" in text
     assert "DIST: peak>101.0000000" in text
+
+
+def test_status_line_shows_template():
+    from action_resolver.grid_mtf_strategy.grid_mtf_map_mng import GridMTFMapMng
+    mng = GridMTFMapMng("X", "Sell", {2: object(), 1: object()}, None, None, None)
+    assert mng.get_template_status(0) == (1, 1, 2)
+    assert mng.get_template_status(1) == (2, 2, 2)
+    assert mng.get_template_status(2) is None
+
+    line = StatusLine(side="Sell")
+    assert "TEMPLATE: 2 (2/2)" in line.build(bid=1, ask=1, template=(2, 2, 2)).plain
+    assert "TEMPLATE: MAX" in line.build(bid=1, ask=1).plain

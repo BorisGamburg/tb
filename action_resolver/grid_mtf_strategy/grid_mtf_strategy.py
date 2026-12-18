@@ -389,6 +389,9 @@ class GridMTFStrategy(BaseStrategy):
             bbw_check_details=bbw_check_details,
             guard_result=guard_result,
             rearm_rsi_status=rearm_rsi_status,
+            template=self.map_mng.get_template_status(
+                len(self.state_store.stack_mng.data.entries)
+            ),
         )
         return status_line
         

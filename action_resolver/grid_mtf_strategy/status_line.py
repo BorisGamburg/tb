@@ -21,16 +21,32 @@ class StatusLine:
         rearm_check_result: RearmCheckResult | None = None,
         bbw_check_details: BBWCheckDetails | None = None,
         guard_result: GuardResult | None = None,
-        rearm_rsi_status: RearmRSIStatus | None = None,        
+        rearm_rsi_status: RearmRSIStatus | None = None,
+        template: tuple[int, int, int] | None = None,
     ) -> Text:
 
         text = Text()
         text.append(f"BID/ASK: {bid:.7f} — {ask:.7f}  ", style="cyan")
+        text.append(self._build_template_status(template))
         text.append(self._build_entry_status(entry_check_result))
         text.append(self._build_rearm_status(rearm_rsi_status))
         text.append(self._build_exit_status(bbw_check_details=bbw_check_details))
         text.append(self._build_guard_status(guard_result))
 
+        return text
+
+    def _build_template_status(
+        self,
+        template: tuple[int, int, int] | None,
+    ) -> Text:
+        # template = (ключ темплейта, номер по порядку с 1, всего темплейтов)
+        text = Text()
+        text.append("| TEMPLATE: ", style="cyan")
+        if template is None:
+            text.append("MAX", style="bold yellow")
+            return text
+        key, nr, total = template
+        text.append(f"{key} ({nr}/{total})", style="bold")
         return text
 
     def _append_status_circle(self, text: Text, ok: bool) -> None:
